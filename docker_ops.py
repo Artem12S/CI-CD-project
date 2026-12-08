@@ -1,8 +1,10 @@
 """Сборка Docker-образа и проверка запуска контейнера."""
 
+import json
 import logging
 from pathlib import Path
 import subprocess
+import time
 
 from errors import ProjectToolError
 
@@ -70,3 +72,39 @@ def check_arguments(project: Path, dockerfile: Path,
     if startup_timeout < STABLE_SECONDS:
         raise DockerError(
             f"Таймаут запуска должен быть не меньше {STABLE_SECONDS} с")
+
+
+def wait_container(name: str, startup_timeout: int) -> None:
+    """Ждёт, пока контейнер станет healthy или проработает 10 секунд.
+
+    Если в образе есть HEALTHCHECK, ожидается статус healthy. Иначе
+    контейнер должен непрерывно работать STABLE_SECONDS секунд.
+
+    Args:
+        name: Имя запущенного контейнера.
+        startup_timeout: Максимальное время ожидания в секундах.
+
+    Raises:
+        DockerError: Контейнер остановился, стал unhealthy или не успел
+            запуститься за startup_timeout.
+    """
+    start = time.monotonic()
+    while True:
+        output = run_docker(["inspect", "--format", "{{json .State}}", name],
+                            COMMAND_TIMEOUT)
+        state = json.loads(output)
+        elapsed = time.monotonic() - start
+        if state["Status"] != "running":
+            raise DockerError(
+                f"Контейнер остановился с кодом {state['ExitCode']}")
+        health = state.get("Health")
+        if health is None and elapsed >= STABLE_SECONDS:
+            return
+        if health is not None and health["Status"] == "healthy":
+            return
+        if health is not None and health["Status"] == "unhealthy":
+            raise DockerError("Контейнер получил статус unhealthy")
+        if elapsed >= startup_timeout:
+            raise DockerError(
+                f"Контейнер не запустился за {startup_timeout} с")
+        time.sleep(1)
