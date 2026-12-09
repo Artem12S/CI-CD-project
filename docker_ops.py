@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 import subprocess
 import time
+from uuid import uuid4
 
 from errors import ProjectToolError
 
@@ -108,3 +109,59 @@ def wait_container(name: str, startup_timeout: int) -> None:
             raise DockerError(
                 f"Контейнер не запустился за {startup_timeout} с")
         time.sleep(1)
+
+
+def remove_resources(name: str, tag: str) -> list[str]:
+    """Удаляет проверочный контейнер и образ.
+
+    Args:
+        name: Имя контейнера.
+        tag: Тег образа.
+
+    Returns:
+        Сообщения о неудачных удалениях. Пустой список при успехе.
+    """
+    errors = []
+    for args in (["rm", "--force", name], ["rmi", tag]):
+        try:
+            run_docker(args, COMMAND_TIMEOUT)
+        except DockerError as exc:
+            errors.append(str(exc))
+    return errors
+
+
+def check_docker(project: Path, dockerfile: Path, *,
+                 build_timeout: int = 600, startup_timeout: int = 60) -> None:
+    """Собирает образ, проверяет запуск контейнера и удаляет их.
+
+    Args:
+        project: Абсолютный путь к контексту сборки.
+        dockerfile: Абсолютный путь к Dockerfile внутри project.
+        build_timeout: Время на сборку в секундах.
+        startup_timeout: Время на запуск контейнера в секундах.
+
+    Raises:
+        DockerError: Ошибка аргументов, Docker, сборки, запуска
+            или очистки после успешной проверки.
+    """
+    check_arguments(project, dockerfile, build_timeout, startup_timeout)
+    run_docker(["version"], COMMAND_TIMEOUT)
+    run_id = uuid4().hex[:12]
+    tag = f"ci-check:{run_id}"
+    name = f"ci-check-{run_id}"
+    logger = logging.getLogger(__name__)
+    try:
+        run_docker(["build", "--file", str(dockerfile), "--tag", tag, "."],
+                   build_timeout, cwd=project)
+        logger.info("Образ собран: %s", tag)
+        run_docker(["run", "--detach", "--name", name, tag], COMMAND_TIMEOUT)
+        wait_container(name, startup_timeout)
+    except BaseException:
+        # Ошибка очистки не должна заменить исходную причину сбоя.
+        for message in remove_resources(name, tag):
+            logger.warning("Очистка Docker: %s", message)
+        raise
+    errors = remove_resources(name, tag)
+    if errors:
+        raise DockerError("Не удалось удалить ресурсы: " + "; ".join(errors))
+    logger.info("Контейнер %s запущен успешно и удалён", name)
