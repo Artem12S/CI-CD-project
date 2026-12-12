@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 import paramiko
 
@@ -82,3 +83,95 @@ def connect(host: str, user: str, port: int, key_path: Path,
         raise TransferError(
             f"Не удалось подключиться к {host}:{port}: {exc}") from exc
     return client
+
+
+def remote_exists(sftp: paramiko.SFTPClient, path: PurePosixPath) -> bool:
+    """Проверяет, существует ли путь на сервере.
+
+    Args:
+        sftp: Открытая SFTP-сессия.
+        path: Путь на сервере.
+
+    Returns:
+        True, если путь существует.
+    """
+    try:
+        sftp.stat(str(path))
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def upload(sftp: paramiko.SFTPClient, archive_path: Path,
+           remote_dir: PurePosixPath) -> PurePosixPath:
+    """Загружает архив под временным именем и переименовывает его.
+
+    Args:
+        sftp: Открытая SFTP-сессия.
+        archive_path: Путь к локальному архиву.
+        remote_dir: Существующая папка на сервере.
+
+    Returns:
+        Итоговый путь архива на сервере.
+
+    Raises:
+        TransferError: Папки нет на сервере или файл уже существует.
+        OSError: Ошибка записи или несовпадение размера файла.
+    """
+    target = remote_dir / archive_path.name
+    if not remote_exists(sftp, remote_dir):
+        raise TransferError(f"Папка на сервере не найдена: {remote_dir}")
+    if remote_exists(sftp, target):
+        raise TransferError(f"Файл на сервере уже существует: {target}")
+    temp = remote_dir / f".{archive_path.name}.{uuid4().hex}.part"
+    try:
+        # confirm=True сравнивает размер загруженного файла с локальным.
+        sftp.put(str(archive_path), str(temp), confirm=True)
+        sftp.rename(str(temp), str(target))
+    except BaseException:
+        try:
+            sftp.remove(str(temp))
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "Не удалось удалить временный файл %s", temp)
+        raise
+    return target
+
+
+def send_archive(archive_path: Path, *, host: str, user: str,
+                 remote_dir: PurePosixPath, key_path: Path,
+                 known_hosts: Path, port: int = 22,
+                 timeout: int = 30) -> PurePosixPath:
+    """Отправляет архив на сервер по SFTP.
+
+    Args:
+        archive_path: Абсолютный путь к локальному архиву.
+        host: Адрес сервера.
+        user: Имя пользователя на сервере.
+        remote_dir: Абсолютная существующая папка на сервере.
+        key_path: Путь к закрытому ключу без парольной фразы.
+        known_hosts: Файл с доверенными ключами серверов.
+        port: Порт SSH.
+        timeout: Время ожидания сетевой операции в секундах.
+
+    Returns:
+        Путь к отправленному архиву на сервере.
+
+    Raises:
+        TransferError: Ошибка параметров, подключения или передачи.
+    """
+    check_arguments(archive_path, host, user, remote_dir, port, timeout)
+    client = connect(host, user, port, key_path, known_hosts, timeout)
+    try:
+        sftp = client.open_sftp()
+        sftp.get_channel().settimeout(timeout)
+        try:
+            target = upload(sftp, archive_path, remote_dir)
+        finally:
+            sftp.close()
+    except (paramiko.SSHException, OSError) as exc:
+        raise TransferError(f"Ошибка передачи архива: {exc}") from exc
+    finally:
+        client.close()
+    logging.getLogger(__name__).info("Архив отправлен: %s:%s", host, target)
+    return target
