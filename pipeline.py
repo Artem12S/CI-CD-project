@@ -1,19 +1,12 @@
 """Выполнение отдельных шагов конвейера с журналированием."""
 
-from collections.abc import Callable
 import logging
 from time import monotonic
-from typing import Any
 
 from errors import ProjectToolError
 
 
-def run_step(
-    name: str,
-    action: Callable[..., Any],
-    *args: Any,
-    **kwargs: Any,
-) -> Any:
+def run_step(name: str, action, *args, **kwargs):
     """Выполняет шаг, записывает его исход и возвращает результат операции.
 
     Args:
