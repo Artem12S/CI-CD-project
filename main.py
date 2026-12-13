@@ -31,6 +31,14 @@ def parse_arguments() -> argparse.Namespace:
     check.add_argument("--test-timeout", type=int, default=300,
                        help="время на pytest в секундах (по умолчанию 300)")
     check.add_argument("--log-file", type=Path, help="путь к журналу запуска")
+    # Начало адаптации из Python Argparse Tutorial, Conflicting options.
+    # https://docs.python.org/3.14/howto/argparse.html#conflicting-options
+    group = check.add_mutually_exclusive_group()
+    group.add_argument("-v", "--verbose", action="store_true",
+                       help="показать интерпретатор и таймаут pytest")
+    group.add_argument("-q", "--quiet", action="store_true",
+                       help="выводить только предупреждения и ошибки")
+    # Конец адаптации из Python Argparse Tutorial.
     args = parser.parse_args()
     if args.test_timeout <= 0:
         check.error("--test-timeout должен быть положительным")
@@ -52,16 +60,21 @@ def main() -> int:
     try:
         args = parse_arguments()
         try:
-            log_path = configure_log(args.log_file)
+            log_path = configure_log(args.log_file, quiet=args.quiet)
         except OSError as exc:
             print(f"Не удалось открыть журнал: {exc}", file=sys.stderr)
             return 1
         logger.info("Журнал: %s", log_path)
         logger.info("Проект: %s", args.project)
+        if args.verbose:
+            interpreter = args.python.expanduser().absolute()
+            logger.info("Интерпретатор: %s", interpreter)
+            logger.info("Таймаут pytest: %d с", args.test_timeout)
         run_step("pytest", run_tests,
                  args.project, args.python, args.test_timeout)
         logger.info("Тесты прошли")
         return 0
+    # Специальный обработчик должен стоять перед общим ProjectToolError.
     except LogWriteError as exc:
         print(f"{exc}. Выполнение остановлено.", file=sys.stderr)
         return 1
@@ -74,6 +87,7 @@ def main() -> int:
         if log_path is None:
             print("Не удалось подготовить запуск проверки.", file=sys.stderr)
         else:
+            # Соседний except не перехватит сбой внутри этого обработчика.
             try:
                 logger.debug("Непредвиденная ошибка", exc_info=True)
             except LogWriteError as exc:

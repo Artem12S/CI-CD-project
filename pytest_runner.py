@@ -34,6 +34,7 @@ def run_tests(project: Path, python: Path, timeout: int) -> None:
     interpreter = python.expanduser().absolute()
     logger = logging.getLogger(__name__)
     try:
+        # Собираем оба потока, иначе traceback pytest попадёт в терминал.
         result = subprocess.run([str(interpreter), "-m", "pytest"],
                                 cwd=project, timeout=timeout,
                                 stdout=subprocess.PIPE,
@@ -46,6 +47,7 @@ def run_tests(project: Path, python: Path, timeout: int) -> None:
         raise CheckError(f"Не удалось запустить Python: {exc}") from exc
 
     logger.debug("Вывод pytest:\n%s", result.stdout)
+    # Код 5 означает пустой набор тестов. Для доставки это провал проверки.
     if result.returncode == 5:
         raise CheckError("Тесты не найдены")
     if result.returncode == 1:

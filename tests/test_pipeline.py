@@ -12,6 +12,7 @@ from pytest_runner import CheckError
 def test_step_returns_result_and_forwards_arguments(caplog, monkeypatch):
     result = Path("release.tar.gz")
     action = Mock(return_value=result)
+    # Фиксируем два показания часов, чтобы проверить длительность без ожидания.
     monkeypatch.setattr(pipeline, "monotonic", Mock(side_effect=[10, 12.5]))
 
     with caplog.at_level(logging.INFO):
@@ -44,6 +45,7 @@ def test_failed_step_preserves_exception_and_stops_sequence(
         pipeline.run_step("Проверка", action)
         pipeline.run_step("Отправка", next_action)
 
+    # Проверяем идентичность объекта, чтобы не потерять исходное исключение.
     assert raised.value is error
     action.assert_called_once_with()
     next_action.assert_not_called()

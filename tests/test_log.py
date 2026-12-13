@@ -78,6 +78,7 @@ def test_log_failure_raises_custom_error(
     def fail(*args):
         raise cause
 
+    # Восстанавливаем flush до закрытия обработчика в фикстуре.
     with monkeypatch.context() as patch:
         patch.setattr(handler.stream, method, fail)
         with pytest.raises(
@@ -89,3 +90,16 @@ def test_log_failure_raises_custom_error(
     assert str(path) in str(error.value)
     assert "disk full" in str(error.value)
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_quiet_preserves_log_and_warnings(tmp_path, root_logger, capsys):
+    path = configure_log(tmp_path / "check.log", quiet=True)
+    root_logger.debug("Диагностика")
+    root_logger.info("Начало")
+    root_logger.warning("Предупреждение")
+    root_logger.error("Ошибка")
+
+    assert capsys.readouterr().err.splitlines() == ["Предупреждение", "Ошибка"]
+    journal = path.read_text(encoding="utf-8")
+    for message in ("Диагностика", "Начало", "Предупреждение", "Ошибка"):
+        assert message in journal

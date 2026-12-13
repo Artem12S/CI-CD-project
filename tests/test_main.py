@@ -12,6 +12,7 @@ from pytest_runner import CheckError
 
 @pytest.fixture
 def command(monkeypatch):
+    # Подменяем функции там, где main ищет их после импорта.
     monkeypatch.setattr(sys, "argv", [
         "main.py", "check", "--only", "tests", "--project", "web app",
         "--python", "env/bin/python", "--log-file", "check.log",
@@ -28,7 +29,7 @@ def test_success_forwards_arguments(command, caplog):
     configure, runner = command
     with caplog.at_level(logging.INFO):
         assert cli.main() == 0
-    configure.assert_called_once_with(Path("check.log"))
+    configure.assert_called_once_with(Path("check.log"), quiet=False)
     runner.assert_called_once_with(Path("web app"), Path("env/bin/python"), 15)
     assert "Тесты прошли" in caplog.text
 
@@ -75,8 +76,23 @@ def test_default_settings_use_current_project_and_python(
 
     assert cli.main() == 0
 
-    configure.assert_called_once_with(None)
+    configure.assert_called_once_with(None, quiet=False)
     runner.assert_called_once_with(tmp_path, Path(sys.executable), 300)
+
+
+def test_conflicting_modes_stop_before_setup(command, monkeypatch, capsys):
+    configure, runner = command
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--verbose", "-q"])
+
+    # argparse сам завершает разбор до открытия журнала и запуска pytest.
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 2
+    output = capsys.readouterr().err
+    assert "--quiet" in output and "--verbose" in output
+    configure.assert_not_called()
+    runner.assert_not_called()
 
 
 @pytest.mark.parametrize("arguments", [

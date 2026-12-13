@@ -47,6 +47,7 @@ def test_unsuccessful_pytest_result(tmp_path, code, message):
     (subprocess.TimeoutExpired("pytest", 10), "Истёк таймаут pytest"),
 ])
 def test_process_errors_keep_original_cause(tmp_path, cause, message):
+    # Подмена имитирует системную ошибку, а CheckError создаёт сама функция.
     with patch("pytest_runner.subprocess.run", side_effect=cause):
         with pytest.raises(CheckError, match=message) as error:
             run_tests(tmp_path, Path("python"), 10)
@@ -54,6 +55,7 @@ def test_process_errors_keep_original_cause(tmp_path, cause, message):
 
 
 def test_interpreter_symlink_is_preserved(tmp_path, monkeypatch):
+    # Такую ссылку часто создаёт venv для системного Python.
     monkeypatch.chdir(tmp_path)
     target = tmp_path / "system-python"
     target.touch()

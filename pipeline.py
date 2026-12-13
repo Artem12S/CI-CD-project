@@ -32,10 +32,13 @@ def run_step(
     """
     logger = logging.getLogger(__name__)
     logger.info("Запуск %s", name)
+    # Разность показаний monotonic не зависит от перевода системных часов.
     start = monotonic()
     try:
+        # Возвращаем результат операции, чтобы передать его следующему шагу.
         result = action(*args, **kwargs)
     except LogWriteError:
+        # Попытка записать эту же ошибку снова обратится к сломанному файлу.
         raise
     except KeyboardInterrupt:
         logger.warning(

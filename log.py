@@ -19,25 +19,27 @@ class StrictFileHandler(logging.FileHandler):
             LogWriteError: Запись, форматирование или сброс сообщения
                 завершились ошибкой. Исходная причина сохраняется.
         """
+        # logging вызывает handleError внутри except исходной ошибки записи.
         cause = sys.exc_info()[1]
         raise LogWriteError(
             f"Не удалось записать журнал {self.baseFilename}: {cause}"
         ) from cause
 
 
-def configure_log(path: Path | None = None) -> Path:
+def configure_log(path: Path | None = None, *, quiet: bool = False) -> Path:
     """Настраивает корневой логгер CLI для записи в UTF-8 и вывода в stderr.
 
     Каждый вызов заменяет обработчики корневого логгера. Если файл уже
     существует, новые сообщения добавляются в конец. Диагностика DEBUG,
-    включая traceback, сохраняется в файл. Терминал получает уровни INFO
-    и выше. Сбой записи вызывает LogWriteError. Внутренний отладочный
+    включая traceback, сохраняется в файл. По умолчанию терминал получает
+    INFO и выше. Сбой записи вызывает LogWriteError. Внутренний отладочный
     вывод ошибок logging отключается.
 
     Args:
         path: Путь к журналу. Родительские каталоги создаются при открытии.
             По умолчанию каждый вызов создаёт отдельный файл в logs/ внутри
             текущего каталога.
+        quiet: Ограничить вывод в терминал уровнем WARNING и выше.
 
     Returns:
         Путь к открытому журналу.
@@ -54,7 +56,8 @@ def configure_log(path: Path | None = None) -> Path:
         "%(asctime)s %(levelname)s %(name)s: %(message)s"
     ))
     terminal_handler = logging.StreamHandler()
-    terminal_handler.setLevel(logging.INFO)
+    # Порог меняется только у терминала, чтобы журнал сохранил все события.
+    terminal_handler.setLevel(logging.WARNING if quiet else logging.INFO)
     logging.basicConfig(level=logging.DEBUG, format="%(message)s", force=True,
                         handlers=[file_handler, terminal_handler])
     logging.raiseExceptions = False
