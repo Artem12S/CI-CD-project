@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 import sys
 
-from errors import LogWriteError, ProjectToolError
+from errors import ProjectToolError
 from log import configure_log
 from pipeline import run_step
 from pytest_runner import run_tests
@@ -74,10 +74,6 @@ def main() -> int:
                  args.project, args.python, args.test_timeout)
         logger.info("Тесты прошли")
         return 0
-    # Специальный обработчик должен стоять перед общим ProjectToolError.
-    except LogWriteError as exc:
-        print(f"{exc}. Выполнение остановлено.", file=sys.stderr)
-        return 1
     except ProjectToolError:
         return 1
     except KeyboardInterrupt:
@@ -87,15 +83,9 @@ def main() -> int:
         if log_path is None:
             print("Не удалось подготовить запуск проверки.", file=sys.stderr)
         else:
-            # Соседний except не перехватит сбой внутри этого обработчика.
-            try:
-                logger.debug("Непредвиденная ошибка", exc_info=True)
-            except LogWriteError as exc:
-                print(f"Непредвиденная ошибка. Сохранить подробности "
-                      f"не удалось: {exc}", file=sys.stderr)
-            else:
-                print(f"Непредвиденная ошибка. Подробности в журнале: "
-                      f"{log_path}", file=sys.stderr)
+            logger.debug("Непредвиденная ошибка", exc_info=True)
+            print(f"Непредвиденная ошибка. Подробности в журнале: "
+                  f"{log_path}", file=sys.stderr)
         return 1
 
 

@@ -55,18 +55,6 @@ def test_log_error_stops_check(command, capsys):
     assert "Не удалось открыть журнал" in capsys.readouterr().err
 
 
-def test_invalid_timeout_stops_before_setup(command, monkeypatch, capsys):
-    configure, runner = command
-    monkeypatch.setattr(sys, "argv", [*sys.argv[:-1], "0"])
-    with pytest.raises(SystemExit) as error:
-        cli.main()
-    assert error.value.code == 2
-    output = capsys.readouterr().err
-    assert "--test-timeout должен быть положительным" in output
-    configure.assert_not_called()
-    runner.assert_not_called()
-
-
 def test_default_settings_use_current_project_and_python(
     command, monkeypatch, tmp_path,
 ):
@@ -80,17 +68,26 @@ def test_default_settings_use_current_project_and_python(
     runner.assert_called_once_with(tmp_path, Path(sys.executable), 300)
 
 
-def test_conflicting_modes_stop_before_setup(command, monkeypatch, capsys):
+@pytest.mark.parametrize(("arguments", "messages"), [
+    (["--test-timeout", "0"], ["--test-timeout должен быть положительным"]),
+    (["--verbose", "-q"], ["--quiet", "--verbose"]),
+])
+def test_invalid_arguments_stop_before_setup(
+    command, monkeypatch, capsys, arguments, messages,
+):
     configure, runner = command
-    monkeypatch.setattr(sys, "argv", [*sys.argv, "--verbose", "-q"])
+    monkeypatch.setattr(sys, "argv", [
+        "main.py", "check", "--only", "tests", *arguments,
+    ])
 
-    # argparse сам завершает разбор до открытия журнала и запуска pytest.
+    # argparse останавливает запуск до открытия журнала и вызова pytest.
     with pytest.raises(SystemExit) as error:
         cli.main()
 
     assert error.value.code == 2
     output = capsys.readouterr().err
-    assert "--quiet" in output and "--verbose" in output
+    for message in messages:
+        assert message in output
     configure.assert_not_called()
     runner.assert_not_called()
 
@@ -133,9 +130,14 @@ def test_unexpected_error_is_reported_without_traceback(command, capsys):
 def test_preparation_errors_are_handled(
     command, monkeypatch, capsys, stage, error, code, message,
 ):
-    monkeypatch.setattr(cli, stage, Mock(side_effect=error))
+    _, runner = command
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cli, stage, fail)
     assert cli.main() == code
     output = capsys.readouterr().err
     assert message in output
     assert "Traceback" not in output
-    command[1].assert_not_called()
+    runner.assert_not_called()

@@ -5,7 +5,7 @@ import logging
 from time import monotonic
 from typing import Any
 
-from errors import LogWriteError, ProjectToolError
+from errors import ProjectToolError
 
 
 def run_step(
@@ -26,7 +26,6 @@ def run_step(
         Результат action без преобразований.
 
     Raises:
-        LogWriteError: Отказ журнала передаётся без повторной записи ошибки.
         Exception: Исходное исключение операции после записи ошибки в журнал.
         KeyboardInterrupt: Прерывание пользователем после записи в журнал.
     """
@@ -37,24 +36,21 @@ def run_step(
     try:
         # Возвращаем результат операции, чтобы передать его следующему шагу.
         result = action(*args, **kwargs)
-    except LogWriteError:
-        # Попытка записать эту же ошибку снова обратится к сломанному файлу.
-        raise
     except KeyboardInterrupt:
         logger.warning(
             "Проверка прервана пользователем на шаге %s через %.1f с",
             name, monotonic() - start,
         )
         raise
-    except Exception as exc:
-        if isinstance(exc, ProjectToolError):
-            logger.error(
-                "Шаг %s завершился ошибкой через %.1f с: %s",
-                name, monotonic() - start, exc,
-            )
-        else:
-            logger.debug("Ошибка шага %s через %.1f с",
-                         name, monotonic() - start)
+    except ProjectToolError as exc:
+        logger.error(
+            "Шаг %s завершился ошибкой через %.1f с: %s",
+            name, monotonic() - start, exc,
+        )
+        raise
+    except Exception:
+        # Подробности неожиданной ошибки запишет main вместе с traceback.
+        logger.debug("Ошибка шага %s через %.1f с", name, monotonic() - start)
         raise
     logger.info("Шаг %s выполнен за %.1f с", name, monotonic() - start)
     return result

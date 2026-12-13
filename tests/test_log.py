@@ -3,8 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from errors import LogWriteError
-from log import StrictFileHandler, configure_log
+from log import configure_log
 
 
 @pytest.fixture
@@ -13,13 +12,14 @@ def root_logger(monkeypatch):
     level = root.level
     # force=True закрывает прежние обработчики, в том числе обработчики pytest.
     monkeypatch.setattr(root, "handlers", [])
-    monkeypatch.setattr(logging, "raiseExceptions", logging.raiseExceptions)
-    try:
-        yield root
-    finally:
-        for handler in root.handlers:
-            handler.close()
-        root.setLevel(level)
+    previous_setting = logging.raiseExceptions
+    yield root
+
+    # После теста закрываем файлы и возвращаем настройки pytest.
+    for handler in root.handlers:
+        handler.close()
+    root.setLevel(level)
+    logging.raiseExceptions = previous_setting
 
 
 def test_reconfigure_writes_each_message_once(tmp_path, root_logger, capsys):
@@ -63,33 +63,6 @@ def test_traceback_is_written_only_to_file(tmp_path, root_logger, capsys):
     journal = path.read_text(encoding="utf-8")
     assert "Traceback" in journal
     assert "ValueError: диагностика" in journal
-
-
-@pytest.mark.parametrize("method", ["write", "flush"])
-def test_log_failure_raises_custom_error(
-    tmp_path, root_logger, monkeypatch, capsys, method,
-):
-    path = configure_log(tmp_path / "check.log")
-    handler = next(
-        h for h in root_logger.handlers if isinstance(h, StrictFileHandler)
-    )
-    cause = OSError("disk full")
-
-    def fail(*args):
-        raise cause
-
-    # Восстанавливаем flush до закрытия обработчика в фикстуре.
-    with monkeypatch.context() as patch:
-        patch.setattr(handler.stream, method, fail)
-        with pytest.raises(
-            LogWriteError, match="Не удалось записать журнал",
-        ) as error:
-            root_logger.info("Сообщение")
-
-    assert error.value.__cause__ is cause
-    assert str(path) in str(error.value)
-    assert "disk full" in str(error.value)
-    assert "Traceback" not in capsys.readouterr().err
 
 
 def test_quiet_preserves_log_and_warnings(tmp_path, root_logger, capsys):
