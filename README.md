@@ -66,3 +66,34 @@ CLI обрабатывает `ProjectToolError` завершением с код
 Этот порядок позволяет избежать повторения одного сообщения об ошибке.
 Юнит-тесты шага проверяют передачу аргументов и результата, длительность,
 сохранение исходного исключения и остановку последовательности.
+
+## Docker и отправка по SSH
+
+`docker_ops.check_docker(project, dockerfile)` собирает образ с уникальным
+тегом `ci-check:<id>`, запускает контейнер в фоне и ждёт его запуска.
+Если в образе есть HEALTHCHECK, нужен статус `healthy`, иначе контейнер
+должен проработать 10 секунд. После проверки контейнер и образ удаляются,
+в том числе при ошибке и Ctrl+C. Нужен запущенный Docker.
+
+`ssh_transfer.send_archive(archive_path, host=..., user=..., remote_dir=...,
+key_path=..., known_hosts=...)` отправляет архив по SFTP. Ключ сервера
+должен быть в `known_hosts`, ключ пользователя — без парольной фразы.
+Файл загружается под временным именем и переименовывается только после
+проверки размера. Существующий файл на сервере не перезаписывается.
+
+```python
+from pathlib import Path, PurePosixPath
+from docker_ops import check_docker
+from ssh_transfer import send_archive
+
+project = Path("../web-app").resolve()
+check_docker(project, project / "Dockerfile")
+send_archive(Path("artifacts/release.tar.gz").resolve(),
+             host="example.com", user="deploy",
+             remote_dir=PurePosixPath("/srv/releases"),
+             key_path=Path("keys/deploy_key").resolve(),
+             known_hosts=Path("keys/known_hosts").resolve())
+```
+
+Строку для `known_hosts` можно получить командой
+`ssh-keyscan -p 22 example.com >> keys/known_hosts`.
