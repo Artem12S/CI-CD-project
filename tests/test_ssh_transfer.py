@@ -52,6 +52,8 @@ def test_send_archive_success(archive, client, sftp):
 
     kwargs = client.connect.call_args.kwargs
     assert kwargs["port"] == 2222
+    assert kwargs["channel_timeout"] == 5
+    sftp.get_channel.return_value.settimeout.assert_called_once_with(5)
     assert kwargs["key_filename"] == str(archive.parent / "id_ed25519")
     assert kwargs["allow_agent"] is False
     assert kwargs["look_for_keys"] is False
@@ -144,3 +146,109 @@ def test_invalid_arguments(archive, client, kwargs, message):
 def test_missing_archive(tmp_path, client):
     with pytest.raises(TransferError, match="Архив не найден"):
         send(tmp_path / "missing.tar.gz")
+
+
+@pytest.mark.parametrize("option", ["key_path", "known_hosts"])
+def test_relative_key_files(archive, client, option):
+    with pytest.raises(TransferError, match="абсолютные"):
+        send(archive, **{option: archive.relative_to(archive.parent)})
+    client.connect.assert_not_called()
+
+
+def test_non_utf8_known_hosts(tmp_path, monkeypatch):
+    hosts = tmp_path / "known_hosts"
+    hosts.write_bytes(b"\xff")
+    network = Mock()
+    monkeypatch.setattr(paramiko.SSHClient, "connect", network)
+    with pytest.raises(TransferError, match="known_hosts") as caught:
+        connect("example.com", "deploy", 22, tmp_path / "key", hosts, 5)
+    assert isinstance(caught.value.__cause__, UnicodeError)
+    network.assert_not_called()
+
+
+def test_cleanup_after_transfer_failure(archive, client, sftp, caplog):
+    original = OSError("upload failed")
+    sftp.put.side_effect = original
+    sftp.remove.side_effect = paramiko.SSHException("remove failed")
+    sftp.close.side_effect = OSError("sftp close failed")
+    client.close.side_effect = EOFError("ssh close failed")
+    caplog.set_level("DEBUG")
+    with pytest.raises(TransferError, match="upload failed") as caught:
+        send(archive)
+    assert caught.value.__cause__ is original
+    assert "sftp close failed" in caplog.text
+    assert "ssh close failed" in caplog.text
+    sftp.close.assert_called_once()
+    client.close.assert_called_once()
+
+
+def test_cleanup_after_connect_failure(client, archive):
+    client.connect.side_effect = paramiko.AuthenticationException()
+    client.close.side_effect = OSError("secondary")
+    with pytest.raises(TransferError, match="отклонил"):
+        send(archive)
+    client.close.assert_called_once()
+
+
+def test_sftp_setup_failure_closes_both(archive, client, sftp):
+    sftp.get_channel.return_value.settimeout.side_effect = EOFError("lost")
+    with pytest.raises(TransferError, match="lost"):
+        send(archive)
+    sftp.close.assert_called_once()
+    client.close.assert_called_once()
+    sftp.put.assert_not_called()
+
+
+def test_failed_close_after_success_is_reported(archive, client, sftp):
+    sftp.close.side_effect = OSError("close failed")
+    with pytest.raises(TransferError, match="close failed"):
+        send(archive)
+    client.close.assert_called_once()
+
+
+def test_interrupt_kept_when_cleanup_fails(archive, client, sftp):
+    sftp.put.side_effect = KeyboardInterrupt()
+    sftp.close.side_effect = OSError("close failed")
+    with pytest.raises(KeyboardInterrupt):
+        send(archive)
+    sftp.remove.assert_called_once()
+    client.close.assert_called_once()
+
+
+def test_sftp_timeout_during_open(archive, client, monkeypatch):
+    timer = Mock()
+    monkeypatch.setattr(ssh_transfer, "Timer", timer)
+
+    def stall():
+        timer.call_args.args[1]()
+        raise EOFError("closed")
+
+    client.open_sftp.side_effect = stall
+    with pytest.raises(TransferError, match="таймаут запуска SFTP"):
+        send(archive, timeout=7)
+    assert timer.call_args.args[0] == 7
+    timer.return_value.cancel.assert_called_once()
+    client.close.assert_called()
+
+
+def test_late_sftp_channel_is_closed(archive, client, sftp, monkeypatch):
+    timer = Mock()
+    monkeypatch.setattr(ssh_transfer, "Timer", timer)
+
+    def delayed():
+        timer.call_args.args[1]()
+        return sftp
+
+    client.open_sftp.side_effect = delayed
+    with pytest.raises(TransferError, match="таймаут запуска SFTP"):
+        send(archive)
+    sftp.close.assert_called_once()
+    sftp.put.assert_not_called()
+
+
+def test_open_sftp_eof_is_transfer_error(archive, client):
+    client.open_sftp.side_effect = EOFError("connection closed")
+    with pytest.raises(TransferError, match="connection closed") as caught:
+        send(archive)
+    assert isinstance(caught.value.__cause__, EOFError)
+    client.close.assert_called_once()

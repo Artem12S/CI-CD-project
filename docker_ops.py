@@ -8,6 +8,7 @@ import time
 from uuid import uuid4
 
 from errors import ProjectToolError
+from log import clean_output
 
 STABLE_SECONDS = 10
 COMMAND_TIMEOUT = 30
@@ -17,7 +18,8 @@ class DockerError(ProjectToolError):
     """Ошибка Docker CLI, сборки или запуска контейнера."""
 
 
-def run_docker(args: list[str], timeout: int, cwd: Path | None = None) -> str:
+def run_docker(args: list[str], timeout: float,
+               cwd: Path | None = None) -> str:
     """Выполняет команду docker и возвращает её вывод.
 
     Args:
@@ -38,12 +40,15 @@ def run_docker(args: list[str], timeout: int, cwd: Path | None = None) -> str:
                                 errors="replace")
     except FileNotFoundError as exc:
         raise DockerError("Docker CLI не найден") from exc
+    except OSError as exc:
+        raise DockerError(f"Не удалось запустить Docker: {exc}") from exc
     except subprocess.TimeoutExpired as exc:
         raise DockerError(
             f"docker {args[0]}: истёк таймаут {timeout} с") from exc
     if result.returncode:
         logging.getLogger(__name__).debug(
-            "Вывод docker %s:\n%s%s", args[0], result.stdout, result.stderr)
+            "Вывод docker %s:\n%s\n%s", args[0],
+            clean_output(result.stdout), clean_output(result.stderr))
         raise DockerError(
             f"docker {args[0]} завершился с кодом {result.returncode}")
     return result.stdout.strip()
@@ -59,20 +64,54 @@ def check_arguments(project: Path, dockerfile: Path,
         build_timeout: Время на сборку в секундах.
         startup_timeout: Время на запуск контейнера в секундах.
 
+    Returns:
+        None, если все параметры допустимы.
+
     Raises:
         DockerError: Если хотя бы один аргумент некорректен.
     """
     if not project.is_absolute() or not dockerfile.is_absolute():
         raise DockerError("Пути проекта и Dockerfile должны быть абсолютными")
+    if not project.is_dir():
+        raise DockerError(f"Каталог проекта не найден: {project}")
     if not dockerfile.is_file():
         raise DockerError(f"Dockerfile не найден: {dockerfile}")
-    if not dockerfile.is_relative_to(project):
+    try:
+        inside = dockerfile.resolve(strict=True).is_relative_to(
+            project.resolve(strict=True)
+        )
+    except OSError as exc:
+        raise DockerError("Не удалось проверить путь Dockerfile") from exc
+    if not inside:
         raise DockerError(f"Dockerfile находится вне проекта: {dockerfile}")
     if build_timeout <= 0:
         raise DockerError("Таймаут сборки должен быть положительным")
     if startup_timeout < STABLE_SECONDS:
         raise DockerError(
             f"Таймаут запуска должен быть не меньше {STABLE_SECONDS} с")
+
+
+def _wait_for_exit(name: str, remaining: float) -> None:
+    """Следит за уже запущенным контейнером без HEALTHCHECK.
+
+    Args:
+        name: Имя контейнера, для которого inspect вернул running.
+        remaining: Остаток обязательных десяти секунд наблюдения.
+
+    Returns:
+        None, если за отведённое время контейнер не завершился.
+
+    Raises:
+        DockerError: Контейнер завершился или Docker вернул ошибку.
+    """
+    try:
+        code = run_docker(["wait", name], remaining)
+    except DockerError as exc:
+        # Только для wait ожидание без события выхода означает успех.
+        if isinstance(exc.__cause__, subprocess.TimeoutExpired):
+            return
+        raise
+    raise DockerError(f"Контейнер остановился с кодом {code}")
 
 
 def wait_container(name: str, startup_timeout: int) -> None:
@@ -85,30 +124,51 @@ def wait_container(name: str, startup_timeout: int) -> None:
         name: Имя запущенного контейнера.
         startup_timeout: Максимальное время ожидания в секундах.
 
+    Returns:
+        None после подтверждения готовности.
+
     Raises:
         DockerError: Контейнер остановился, стал unhealthy или не успел
             запуститься за startup_timeout.
     """
     start = time.monotonic()
-    while True:
+    deadline = start + startup_timeout
+    now = start
+    while now < deadline:
+        # Время самого inspect тоже входит в общий лимит запуска.
         output = run_docker(["inspect", "--format", "{{json .State}}", name],
-                            COMMAND_TIMEOUT)
-        state = json.loads(output)
-        elapsed = time.monotonic() - start
-        if state["Status"] != "running":
-            raise DockerError(
-                f"Контейнер остановился с кодом {state['ExitCode']}")
-        health = state.get("Health")
-        if health is None and elapsed >= STABLE_SECONDS:
-            return
-        if health is not None and health["Status"] == "healthy":
-            return
-        if health is not None and health["Status"] == "unhealthy":
-            raise DockerError("Контейнер получил статус unhealthy")
-        if elapsed >= startup_timeout:
-            raise DockerError(
-                f"Контейнер не запустился за {startup_timeout} с")
-        time.sleep(1)
+                            min(COMMAND_TIMEOUT, deadline - now))
+        now = time.monotonic()
+        if now > deadline:
+            break
+        try:
+            state = json.loads(output)
+            status = state["Status"]
+            health = state.get("Health")
+            if status != "running":
+                raise DockerError(
+                    f"Контейнер остановился с кодом {state['ExitCode']}")
+            if health is None:
+                if now - start >= STABLE_SECONDS:
+                    return
+                # При минимальном лимите на ещё один inspect после
+                # десятой секунды времени нет. Ждём досрочного выхода.
+                if startup_timeout == STABLE_SECONDS:
+                    _wait_for_exit(name, deadline - now)
+                    return
+            elif health["Status"] == "healthy":
+                return
+            elif health["Status"] == "unhealthy":
+                raise DockerError("Контейнер получил статус unhealthy")
+            elif health["Status"] != "starting":
+                raise DockerError("Неизвестный статус в docker inspect")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise DockerError("Некорректный ответ docker inspect") from exc
+        if now >= deadline:
+            break
+        time.sleep(min(1, deadline - now))
+        now = time.monotonic()
+    raise DockerError(f"Контейнер не запустился за {startup_timeout} с")
 
 
 def remove_resources(name: str, tag: str) -> list[str]:
@@ -139,6 +199,9 @@ def check_docker(project: Path, dockerfile: Path, *,
         dockerfile: Абсолютный путь к Dockerfile внутри project.
         build_timeout: Время на сборку в секундах.
         startup_timeout: Время на запуск контейнера в секундах.
+
+    Returns:
+        None после успешной проверки и очистки.
 
     Raises:
         DockerError: Ошибка аргументов, Docker, сборки, запуска

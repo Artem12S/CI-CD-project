@@ -40,7 +40,7 @@ def test_success_forwards_arguments(command, caplog):
 @pytest.mark.parametrize(("error", "code", "message"), [
     (CheckError("Тесты не найдены"), 1, "Тесты не найдены"),
     (ProjectToolError("Ошибка другого модуля"), 1, "Ошибка другого модуля"),
-    (KeyboardInterrupt(), 130, "Проверка прервана пользователем"),
+    (KeyboardInterrupt(), 130, "Выполнение прервано пользователем"),
 ])
 def test_runner_failure_is_reported(command, caplog, error, code, message):
     _, runner = command
@@ -117,7 +117,10 @@ def test_help_finishes_without_setup(command, monkeypatch, capsys, arguments):
         cli.main()
 
     assert error.value.code == 0
-    assert "--help" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "--help" in output
+    assert "Запуск:" in output
+    assert "показать справку" in output
     configure.assert_not_called()
     runner.assert_not_called()
 
@@ -163,3 +166,10 @@ def test_preparation_interrupted(command, monkeypatch, capsys, stage):
     assert "Выполнение прервано" in output
     assert "Traceback" not in output
     runner.assert_not_called()
+
+
+def test_failure_writing_final_result(command, monkeypatch):
+    _, runner = command
+    monkeypatch.setattr(cli, "log_failed", lambda: True)
+    assert cli.main() == 1
+    runner.assert_called_once()

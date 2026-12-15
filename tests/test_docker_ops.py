@@ -72,7 +72,7 @@ def test_run_docker_nonzero_code(docker):
 
 def test_wait_without_healthcheck_needs_ten_seconds(docker, clock):
     docker.return_value = state()
-    clock(0, 0, 5, 10)
+    clock(0, 0, 1, 5, 6, 10)
     wait_container("app", 60)
     assert docker.call_count == 3
 
@@ -90,7 +90,7 @@ def test_wait_failures(docker, clock, response, message):
 
 def test_wait_healthy(docker, clock):
     docker.side_effect = [state(health="starting"), state(health="healthy")]
-    clock(0, 1, 2)
+    clock(0, 1, 2, 2)
     wait_container("app", 60)
 
 
@@ -169,3 +169,124 @@ def test_dockerfile_outside_project(project, tmp_path_factory, docker):
     other.touch()
     with pytest.raises(DockerError, match="вне проекта"):
         check_docker(project, other)
+
+
+def test_permission_denied(docker):
+    docker.side_effect = PermissionError("denied")
+    with pytest.raises(DockerError, match="запустить") as caught:
+        run_docker(["version"], 5)
+    assert caught.value.__cause__ is docker.side_effect
+
+
+def test_failed_build_filters_both_streams(docker, caplog):
+    docker.return_value = subprocess.CompletedProcess(
+        [], 1, "TOKEN=one-secret", "build failed\npassword: two-secret")
+    caplog.set_level("DEBUG")
+    with pytest.raises(DockerError):
+        run_docker(["build"], 30)
+    assert "secret" not in caplog.text
+    assert "build failed" in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["parent", "link"])
+def test_dockerfile_alias_outside_project(tmp_path, docker, kind):
+    root = tmp_path / "web"
+    root.mkdir()
+    outside = tmp_path / "Containerfile"
+    outside.touch()
+    file = root / ".." / outside.name
+    if kind == "link":
+        file = root / "Dockerfile"
+        file.symlink_to(outside)
+    with pytest.raises(DockerError, match="вне проекта"):
+        check_docker(root, file)
+    docker.assert_not_called()
+
+
+def test_symlink_to_project(tmp_path, project, docker, monkeypatch):
+    alias = tmp_path / "alias"
+    alias.symlink_to(project, target_is_directory=True)
+    monkeypatch.setattr(docker_ops, "wait_container", Mock())
+    check_docker(alias, project / "Dockerfile")
+    assert "build" in commands(docker)
+
+
+@pytest.mark.parametrize("body", [
+    "not-json", "null", "[]", "{}", '{"Status":"exited"}',
+    '{"Status":"running","Health":{}}',
+    '{"Status":"running","Health":{"Status":"invalid"}}',
+])
+def test_bad_inspect_output(docker, body):
+    docker.return_value = completed(stdout=body)
+    with pytest.raises(DockerError, match="inspect"):
+        wait_container("demo", 10)
+
+
+@pytest.mark.parametrize("health", [None, "healthy"])
+def test_late_inspect_cannot_report_success(docker, clock, health):
+    docker.return_value = state(health=health)
+    clock(0, 25)
+    with pytest.raises(DockerError, match="за 10 с"):
+        wait_container("demo", 10)
+    assert docker.call_args.kwargs["timeout"] == 10
+
+
+def test_remaining_inspect_budget(docker, clock):
+    docker.side_effect = [state(health="starting"), state(health="healthy")]
+    clock(0, 8, 9.25, 10)
+    wait_container("demo", 10)
+    assert docker.call_args.kwargs["timeout"] == 0.75
+
+
+def test_sleep_cannot_extend_deadline(docker, clock):
+    docker.return_value = state(health="starting")
+    clock(0, 9.75, 10.1)
+    with pytest.raises(DockerError, match="за 10 с"):
+        wait_container("demo", 10)
+    docker_ops.time.sleep.assert_called_once_with(0.25)
+    docker.assert_called_once()
+
+
+def test_stable_at_exact_deadline(docker, clock):
+    docker.return_value = state()
+    clock(0, 10)
+    wait_container("demo", 10)
+
+
+def test_minimum_timeout_without_healthcheck(docker, clock):
+    clock(0, 0.25)
+    docker.side_effect = [state(), subprocess.TimeoutExpired("wait", 9.75)]
+    wait_container("demo", 10)
+    assert commands(docker) == ["inspect", "wait"]
+    assert docker.call_args.kwargs["timeout"] == 9.75
+
+
+@pytest.mark.parametrize(("response", "message"), [
+    (completed(stdout="0"), "остановился"),
+    (completed(code=1), "docker wait"),
+])
+def test_wait_stopped_or_failed(docker, clock, response, message):
+    clock(0, 1)
+    docker.side_effect = [state(), response]
+    with pytest.raises(DockerError, match=message):
+        wait_container("demo", 10)
+
+
+def test_missing_project_directory(tmp_path, docker):
+    with pytest.raises(DockerError, match="Каталог проекта"):
+        check_docker(tmp_path / "absent", tmp_path / "Dockerfile")
+    docker.assert_not_called()
+
+
+def test_dockerfile_resolution_error(project, docker, monkeypatch):
+    monkeypatch.setattr(Path, "resolve", Mock(side_effect=PermissionError()))
+    with pytest.raises(DockerError, match="проверить путь"):
+        check_docker(project, project / "Dockerfile")
+    docker.assert_not_called()
+
+
+def test_not_ready_at_deadline(docker, clock):
+    clock(0, 10)
+    docker.return_value = state(health="starting")
+    with pytest.raises(DockerError, match="за 10 с"):
+        wait_container("demo", 10)

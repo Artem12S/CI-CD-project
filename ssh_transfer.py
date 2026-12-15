@@ -1,7 +1,9 @@
 """Отправка архива на сервер по SFTP."""
 
+from contextlib import contextmanager
 import logging
 from pathlib import Path, PurePosixPath
+from threading import Event, Timer
 from uuid import uuid4
 
 import paramiko
@@ -26,12 +28,15 @@ def check_arguments(archive_path: Path, host: str, user: str,
         port: Порт SSH.
         timeout: Время ожидания сетевой операции в секундах.
 
+    Returns:
+        None, если все параметры допустимы.
+
     Raises:
         TransferError: Если хотя бы один параметр некорректен.
     """
     if not archive_path.is_absolute() or not archive_path.is_file():
         raise TransferError(f"Архив не найден: {archive_path}")
-    if not host or not user:
+    if not host.strip() or not user.strip():
         raise TransferError("Не указан сервер или пользователь")
     if not remote_dir.is_absolute():
         raise TransferError(
@@ -61,32 +66,109 @@ def connect(host: str, user: str, port: int, key_path: Path,
         TransferError: Не удалось прочитать known_hosts, ключ сервера
             неизвестен или изменён, ключ отклонён или сервер недоступен.
     """
+    if not key_path.is_absolute() or not known_hosts.is_absolute():
+        raise TransferError("Нужны абсолютные пути к ключу и known_hosts")
     client = paramiko.SSHClient()
+    connected = False
     try:
-        client.load_host_keys(str(known_hosts))
-    except (OSError, paramiko.hostkeys.InvalidHostKey) as exc:
-        raise TransferError(
-            f"Не удалось прочитать known_hosts: {known_hosts}") from exc
-    try:
+        try:
+            client.load_host_keys(str(known_hosts))
+        except (OSError, ValueError, paramiko.hostkeys.InvalidHostKey,
+                paramiko.SSHException) as exc:
+            raise TransferError(
+                f"Не удалось прочитать known_hosts: {known_hosts}") from exc
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
         client.connect(host, port=port, username=user,
                        key_filename=str(key_path), timeout=timeout,
                        banner_timeout=timeout, auth_timeout=timeout,
+                       channel_timeout=timeout,
                        allow_agent=False, look_for_keys=False)
+        connected = True
+        return client
     except paramiko.PasswordRequiredException as exc:
-        client.close()
         raise TransferError("Ключ SSH защищён парольной фразой") from exc
     except paramiko.BadHostKeyException as exc:
-        client.close()
         raise TransferError(f"Ключ сервера {host} изменился") from exc
     except paramiko.AuthenticationException as exc:
-        client.close()
         raise TransferError(f"Сервер {host} отклонил ключ SSH") from exc
-    except (paramiko.SSHException, OSError) as exc:
-        client.close()
+    except (paramiko.SSHException, OSError, EOFError, ValueError) as exc:
         raise TransferError(
             f"Не удалось подключиться к {host}:{port}: {exc}") from exc
-    return client
+    finally:
+        if not connected:
+            _close_after_error(client)
+
+
+def _close_after_error(connection):
+    """Закрывает соединение, сохраняя исходную причину сбоя.
+
+    Args:
+        connection: Клиент SSH или SFTP.
+
+    Returns:
+        None после попытки закрытия.
+    """
+    try:
+        connection.close()
+    except Exception:
+        logging.getLogger(__name__).debug(
+            "Ошибка закрытия SSH/SFTP", exc_info=True)
+
+
+@contextmanager
+def _closing(connection):
+    """Закрывает соединение даже при ошибке передачи или прерывании.
+
+    Args:
+        connection: Клиент SSH или SFTP.
+
+    Yields:
+        Соединение на время операции.
+    """
+    try:
+        yield connection
+    except BaseException:
+        _close_after_error(connection)
+        raise
+    else:
+        connection.close()
+
+
+def _open_sftp(client, timeout):
+    """Ограничивает ожидание ответа сервера при запуске SFTP.
+
+    Args:
+        client: Подключённый SSH-клиент.
+        timeout: Максимальное ожидание в секундах.
+
+    Returns:
+        Открытый SFTP-клиент.
+
+    Raises:
+        TimeoutError: Сервер не завершил запуск SFTP вовремя.
+    """
+    # До возврата open_sftp() канал ещё недоступен для settimeout().
+    expired = Event()
+
+    def interrupt():
+        """Прерывает ожидание ответа от подсистемы SFTP."""
+        expired.set()
+        _close_after_error(client)
+
+    timer = Timer(timeout, interrupt)
+    timer.start()
+    try:
+        sftp = client.open_sftp()
+    except Exception as exc:
+        if expired.is_set():
+            raise TimeoutError("Истёк таймаут запуска SFTP") from exc
+        raise
+    finally:
+        timer.cancel()
+    if expired.is_set():
+        _close_after_error(sftp)
+        raise TimeoutError("Истёк таймаут запуска SFTP")
+    return sftp
 
 
 def remote_exists(sftp: paramiko.SFTPClient, path: PurePosixPath) -> bool:
@@ -135,7 +217,7 @@ def upload(sftp: paramiko.SFTPClient, archive_path: Path,
     except BaseException:
         try:
             sftp.remove(str(temp))
-        except OSError:
+        except Exception:
             logging.getLogger(__name__).warning(
                 "Не удалось удалить временный файл %s", temp)
         raise
@@ -167,15 +249,11 @@ def send_archive(archive_path: Path, *, host: str, user: str,
     check_arguments(archive_path, host, user, remote_dir, port, timeout)
     client = connect(host, user, port, key_path, known_hosts, timeout)
     try:
-        sftp = client.open_sftp()
-        sftp.get_channel().settimeout(timeout)
-        try:
-            target = upload(sftp, archive_path, remote_dir)
-        finally:
-            sftp.close()
-    except (paramiko.SSHException, OSError) as exc:
+        with _closing(client):
+            with _closing(_open_sftp(client, timeout)) as sftp:
+                sftp.get_channel().settimeout(timeout)
+                target = upload(sftp, archive_path, remote_dir)
+    except (paramiko.SSHException, OSError, EOFError, ValueError) as exc:
         raise TransferError(f"Ошибка передачи архива: {exc}") from exc
-    finally:
-        client.close()
     logging.getLogger(__name__).info("Архив отправлен: %s:%s", host, target)
     return target

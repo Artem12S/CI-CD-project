@@ -143,3 +143,46 @@ def test_demo_runs_real_pytest_without_server(tmp_path):
     text = journal.read_text(encoding="utf-8")
     assert "1 passed" in text
     assert "Шаг SSH выполнен" in text
+
+
+@pytest.mark.parametrize("kind", ["direct", "symlink", "hardlink", "missing"])
+def test_log_does_not_change_ssh_key(tmp_path, kind):
+    key = tmp_path / "key #1"
+    if kind != "missing":
+        key.write_bytes(b"test key")
+    (tmp_path / ".env").write_text(
+        'DEBUG=No\nSSH_KEY_PATH="key #1" # key\n', encoding="utf-8")
+    log = tmp_path / "alias"
+    if kind == "symlink":
+        log.symlink_to(key)
+    elif kind == "hardlink":
+        log.hardlink_to(key)
+    else:
+        log = key
+    result = subprocess.run(
+        [sys.executable, str(MAIN), "check", "--only", "env",
+         "--log-file", str(log)], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 2
+    assert "SSH_KEY_PATH" in result.stderr
+    if kind == "missing":
+        assert not key.exists()
+    else:
+        assert key.read_bytes() == b"test key"
+
+
+@pytest.mark.parametrize("name", [".env", "bad.json", "data.YAML", "bad.yml"])
+def test_log_cannot_change_config(tmp_path, name):
+    file = tmp_path / name
+    file.write_bytes(b"invalid")
+    result = run_check(tmp_path, "--log-file", name)
+    assert result.returncode == 2
+    assert file.read_bytes() == b"invalid"
+
+
+def test_repeated_runs_can_share_a_log(tmp_path):
+    write_test(tmp_path, "assert True")
+    for _ in range(2):
+        result = run_check(tmp_path)
+        assert result.returncode == 0, result.stderr
+    text = (tmp_path / "logs/check.log").read_text(encoding="utf-8")
+    assert text.count("Тесты прошли") == 2

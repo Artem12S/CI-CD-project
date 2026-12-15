@@ -94,3 +94,55 @@ def test_clean_output_keeps_diagnostics():
 ])
 def test_clean_output_hides_secret(text):
     assert "sample" not in clean_output(text)
+
+
+@pytest.mark.parametrize("name", ["paramiko", "paramiko.transport"])
+def test_ssh_traceback_goes_to_file_only(tmp_path, root_logger, capsys, name):
+    log = configure_log(tmp_path / "report")
+    logging.getLogger(name).error("Traceback (most recent call last):")
+    root_logger.error("Ошибка шага SSH")
+    assert capsys.readouterr().err == "Ошибка шага SSH\n"
+    assert "Traceback" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("data", [b"", b"private", b"CI-CD project", b"\xff"])
+def test_never_append_to_foreign_file(tmp_path, root_logger, data):
+    path = tmp_path / "existing.log"
+    path.write_bytes(data)
+    with pytest.raises(OSError):
+        configure_log(path)
+    assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_do_not_append_via_links(tmp_path, root_logger, link):
+    journal = configure_log(tmp_path / "journal")
+    root_logger.info("Запись")
+    before = journal.read_bytes()
+    alias = tmp_path / "alias"
+    if link == "symlink":
+        alias.symlink_to(journal)
+    else:
+        alias.hardlink_to(journal)
+    with pytest.raises(OSError):
+        configure_log(alias)
+    assert journal.read_bytes() == before
+
+
+def test_disk_failure_stops_next_step(tmp_path, root_logger, capsys):
+    from unittest.mock import Mock, patch
+    from errors import ProjectToolError
+    from pipeline import run_step
+
+    configure_log(tmp_path / "test.log")
+    handler = root_logger.handlers[0]
+    action = Mock()
+    with patch.object(handler.stream, "write", side_effect=OSError("full")):
+        with pytest.raises(ProjectToolError, match="Журнал"):
+            run_step("Docker", action)
+        root_logger.warning("Предупреждение")
+    action.assert_not_called()
+    terminal = capsys.readouterr().err
+    assert terminal.count("Сбой записи журнала") == 1
+    assert "Предупреждение" in terminal
+    assert "Traceback" not in terminal

@@ -6,6 +6,7 @@ from pathlib import Path
 from time import monotonic
 
 from errors import ProjectToolError
+from log import log_failed
 from pytest_runner import run_tests
 
 logger = logging.getLogger(__name__)
@@ -28,14 +29,17 @@ def run_step(name: str, action, *args, **kwargs):
         KeyboardInterrupt: Прерывание пользователем после записи в журнал.
     """
     logger.info("Запуск %s", name)
+    if log_failed():
+        raise ProjectToolError("Журнал недоступен")
     # Разность показаний monotonic не зависит от перевода системных часов.
     start = monotonic()
     try:
-        # Возвращаем результат операции, чтобы передать его следующему шагу.
         result = action(*args, **kwargs)
     except KeyboardInterrupt:
-        logger.warning("Проверка прервана пользователем: %s, %.1f с",
-                       name, monotonic() - start)
+        logger.warning(
+            "Выполнение прервано пользователем на шаге %s через %.1f с",
+            name, monotonic() - start,
+        )
         raise
     except ProjectToolError as exc:
         logger.error("Ошибка шага %s через %.1f с: %s",

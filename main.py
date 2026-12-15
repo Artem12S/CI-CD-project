@@ -5,7 +5,7 @@ import sys
 
 from arguments import parse_arguments
 from errors import ProjectToolError
-from log import configure_log
+from log import configure_log, log_failed
 from pipeline import run_pipeline
 
 
@@ -32,7 +32,7 @@ def main() -> int:
         logger.info("Журнал: %s", log_path)
         logger.info("Проект: %s", args.project)
         run_pipeline(args, log_path.absolute())
-        return 0
+        return 1 if log_failed() else 0
     except ProjectToolError:
         # Причину уже сообщил run_step. Повторять её в терминале не нужно.
         return 1

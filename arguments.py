@@ -1,9 +1,54 @@
 """Команды CLI, проверка аргументов и подготовка путей."""
 
 import argparse
+import re
 from pathlib import Path, PurePosixPath
 import sys
 from uuid import uuid4
+
+
+class _Parser(argparse.ArgumentParser):
+    """Русская справка и сообщения CLI для стандартных ошибок argparse."""
+
+    def format_help(self) -> str:
+        """Форматирует справку, сохраняя английские имена параметров.
+
+        Returns:
+            Текст для параметра --help.
+        """
+        text = super().format_help()
+        text = text.replace("usage: ", "Запуск: ", 1)
+        text = text.replace("positional arguments:", "Команды:")
+        text = text.replace("options:", "Параметры:")
+        return text.replace("show this help message and exit",
+                            "показать справку и выйти")
+
+    def error(self, message: str):
+        """Завершает разбор при ошибке в команде.
+
+        Args:
+            message: Причина ошибки от argparse или проверки параметров.
+
+        Raises:
+            SystemExit: Код 2 после вывода сообщения.
+        """
+        phrases = {
+            "the following arguments are required:": "Обязательные параметры:",
+            "unrecognized arguments:": "Неизвестные параметры:",
+            "not allowed with argument": "несовместим с параметром",
+            "expected one argument": "требуется значение",
+            "invalid int value:": "ожидалось целое число, получено",
+            "invalid choice:": "недопустимое значение",
+            "choose from": "доступные варианты",
+            "ambiguous option:": "неоднозначный параметр",
+            "could match": "возможные варианты",
+            "ignored explicit argument": "лишнее значение",
+        }
+        message = message.removeprefix("argument ")
+        for source, translation in phrases.items():
+            message = message.replace(source, translation)
+        usage = self.format_usage().replace("usage: ", "Запуск: ", 1)
+        self.exit(2, f"{usage}{self.prog}: ошибка: {message}\n")
 
 
 def local_path(value: str) -> Path:
@@ -32,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
     Returns:
         Парсер CLI с командами check, build, package и deploy.
     """
-    parser = argparse.ArgumentParser(description="Проверка и доставка проекта")
+    parser = _Parser(description="Проверка и доставка проекта")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="проверить проект")
     build = commands.add_parser("build", help="проверить сборку и запуск")
@@ -42,7 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     for cmd in (check, build, package, deploy):
         cmd.add_argument("--project", type=local_path, default=Path.cwd(),
                          help="каталог проекта (по умолчанию текущий)")
-        cmd.add_argument("--log-file", type=local_path, help="журнал (logs/)")
+        cmd.add_argument("--log-file", type=local_path,
+                         help="новый файл или журнал утилиты (logs/)")
         # Начало адаптации из Python Argparse Tutorial, Conflicting options.
         # https://docs.python.org/3.14/howto/argparse.html#conflicting-options
         group = cmd.add_mutually_exclusive_group()
@@ -87,6 +133,65 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _same_path(first: Path, second: Path) -> bool:
+    """Сравнивает существующие файлы и ещё не созданные пути.
+
+    Args:
+        first: Путь журнала.
+        second: Путь другого файла.
+
+    Returns:
+        True при совпадении путей или файлов на диске.
+    """
+    if first.resolve() == second.resolve():
+        return True
+    return first.exists() and second.exists() and first.samefile(second)
+
+
+def _check_log_path(args: argparse.Namespace) -> None:
+    """Исключает запись журнала поверх входных и выходных файлов.
+
+    Args:
+        args: Параметры команды после заполнения значений по умолчанию.
+
+    Returns:
+        None, если явный путь не конфликтует с параметрами команды.
+
+    Raises:
+        ValueError: Журнал совпадает с другим файлом.
+        OSError: Невозможно проверить пути.
+    """
+    log = args.log_file
+    if log is None:
+        return
+    if log.suffix.lower() in (".json", ".yml", ".yaml"):
+        raise ValueError("Нельзя использовать конфигурацию как журнал")
+    for name in ("env_file", "dockerfile", "output", "known_hosts", "python"):
+        path = getattr(args, name, None)
+        if path is not None and _same_path(log, path):
+            option = "--" + name.replace("_", "-")
+            raise ValueError(f"Укажите разные файлы для --log-file и {option}")
+
+    # До открытия журнала защищаем даже ещё не созданный путь ключа.
+    env = getattr(args, "env_file", None)
+    if not env or not env.is_file():
+        return
+    if getattr(args, "only", None) in ("config", "tests"):
+        return
+    for line in env.read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() != "SSH_KEY_PATH":
+            continue
+        value = value.strip()
+        if value.startswith(("'", '"')):
+            value = value[1:].partition(value[0])[0]
+        else:
+            value = re.split(r"(?<!\S)#", value, maxsplit=1)[0].strip()
+        key = args.project / Path(value).expanduser()
+        if value and _same_path(log, key):
+            raise ValueError("Журнал совпадает с файлом SSH_KEY_PATH")
+
+
 def parse_arguments() -> argparse.Namespace:
     """Проверяет выбранную команду и задаёт пути по умолчанию.
 
@@ -120,11 +225,14 @@ def parse_arguments() -> argparse.Namespace:
             parser.error("--port должен быть в диапазоне от 1 до 65535")
 
     # argparse превращает дефисы в именах параметров в подчёркивания.
-    files = ("env_file", "dockerfile", "output", "known_hosts", "python")
     for name, value in vars(args).items():
         option = "--" + name.replace("_", "-")
         if name.endswith("_timeout") and value <= 0:
             parser.error(f"{option} должен быть положительным")
-        if args.log_file and name in files and value == args.log_file:
-            parser.error(f"Укажите разные файлы для --log-file и {option}")
+    try:
+        _check_log_path(args)
+    except (OSError, UnicodeError, RuntimeError):
+        parser.error("Не удалось проверить путь --log-file")
+    except ValueError as exc:
+        parser.error(str(exc))
     return args

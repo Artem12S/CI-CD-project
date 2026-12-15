@@ -199,3 +199,69 @@ def test_missing_docker_module(operations, monkeypatch, caplog):
     message = caplog.text
     assert "docker_ops" in message
     assert "Traceback" not in message
+
+
+@pytest.mark.parametrize("kind", ["link", "hardlink", "parent"])
+def test_log_and_input_alias_detected(operations, tmp_path, monkeypatch, kind):
+    source = tmp_path / ".env"
+    source.write_text("test data", encoding="utf-8")
+    alias = tmp_path / "alias"
+    if kind == "link":
+        alias.symlink_to(source)
+    elif kind == "hardlink":
+        alias.hardlink_to(source)
+    else:
+        alias = tmp_path / "folder" / ".." / ".env"
+    with pytest.raises(SystemExit) as exc:
+        invoke(monkeypatch, ["package", "--log-file", str(alias)])
+    assert exc.value.code == 2
+    main.configure_log.assert_not_called()
+    assert source.read_text(encoding="utf-8") == "test data"
+
+
+def test_unknown_home_stops_before_logging(operations, monkeypatch):
+    monkeypatch.setattr(Path, "expanduser", Mock(side_effect=RuntimeError()))
+    with pytest.raises(SystemExit) as exc:
+        invoke(monkeypatch, ["build", "--project", "~unknown/project"])
+    assert exc.value.code == 2
+    main.configure_log.assert_not_called()
+
+
+def test_unquoted_key_with_comment(operations, tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text(
+        "DEBUG=No\nSSH_KEY_PATH=demo key  # comment\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        invoke(monkeypatch, ["package", "--log-file", "demo key"])
+    assert exc.value.code == 2
+    main.configure_log.assert_not_called()
+
+
+def test_separate_key_and_log(operations, tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text(
+        "DEBUG=No\nSSH_KEY_PATH=demo\n", encoding="utf-8")
+    assert invoke(monkeypatch, ["package", "--log-file", "other.log"]) == 0
+
+
+@pytest.mark.parametrize(("args", "expected"), [
+    (["check", "--unknown"], "Неизвестные параметры"),
+    (["check", "--test-timeout", "bad"], "целое число"),
+    (["check", "--only", "none"], "доступные варианты"),
+    (["deploy"], "Обязательные параметры"),
+    (["check", "-q", "-v"], "несовместим"),
+])
+def test_russian_argument_errors(args, expected, monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exc:
+        invoke(monkeypatch, args)
+    assert exc.value.code == 2
+    message = capsys.readouterr().err
+    assert "Запуск:" in message
+    assert expected in message
+
+
+def test_log_path_check_failure(operations, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Path, "resolve", Mock(side_effect=PermissionError()))
+    with pytest.raises(SystemExit) as exc:
+        invoke(monkeypatch, ["build", "--log-file", "report.log"])
+    assert exc.value.code == 2
+    assert "проверить путь" in capsys.readouterr().err
+    main.configure_log.assert_not_called()

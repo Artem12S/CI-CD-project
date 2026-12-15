@@ -42,7 +42,7 @@ def test_step_returns_result_and_forwards_arguments(caplog, fixed_clock):
      "Ошибка конфигурации"),
     (CheckError("Тесты не найдены"), logging.ERROR, "Тесты не найдены"),
     (ValueError("Неожиданная ошибка"), logging.DEBUG, "Ошибка шага"),
-    (KeyboardInterrupt(), logging.WARNING, "прервана пользователем"),
+    (KeyboardInterrupt(), logging.WARNING, "прервано пользователем"),
 ])
 def test_failed_step_preserves_exception_and_stops_sequence(
     error, level, message, caplog, fixed_clock,
