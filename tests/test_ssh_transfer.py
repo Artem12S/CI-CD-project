@@ -84,9 +84,13 @@ def test_connect_errors(client, tmp_path, error, message):
     client.close.assert_called_once()
 
 
-def test_missing_known_hosts(client, tmp_path):
-    client.load_host_keys.side_effect = FileNotFoundError("known_hosts")
-    with pytest.raises(TransferError):
+@pytest.mark.parametrize("error", [
+    FileNotFoundError("known_hosts"),
+    paramiko.hostkeys.InvalidHostKey("line", ValueError("base64")),
+])
+def test_bad_known_hosts(client, tmp_path, error):
+    client.load_host_keys.side_effect = error
+    with pytest.raises(TransferError, match="known_hosts"):
         connect("example.com", "deploy", 22, tmp_path / "key",
                 tmp_path / "known_hosts", 5)
     client.connect.assert_not_called()

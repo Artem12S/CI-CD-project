@@ -64,6 +64,10 @@ def connect(host: str, user: str, port: int, key_path: Path,
     client = paramiko.SSHClient()
     try:
         client.load_host_keys(str(known_hosts))
+    except (OSError, paramiko.hostkeys.InvalidHostKey) as exc:
+        raise TransferError(
+            f"Не удалось прочитать known_hosts: {known_hosts}") from exc
+    try:
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
         client.connect(host, port=port, username=user,
                        key_filename=str(key_path), timeout=timeout,
