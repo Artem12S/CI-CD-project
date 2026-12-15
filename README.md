@@ -1,8 +1,9 @@
-# Проверка и доставка Python-проекта
+# CI-CD-project
 
-Эта копия содержит часть участника A для Python 3.14 на macOS и Linux.
-Она разбирает команды, запускает pytest, ведёт журнал и связывает операции
-участников B и C. Контракты описаны в [INTERFACES.md](INTERFACES.md).
+Утилита для проверки и доставки Python-проектов на macOS и Linux.
+Для запуска нужен Python 3.14. В ветке объединены CLI, журнал и запуск
+pytest участника A с проверкой Docker и отправкой по SFTP участника C.
+Интерфейсы описаны в [INTERFACES.md](INTERFACES.md).
 
 ## Быстрый старт
 
@@ -29,9 +30,17 @@ python main.py deploy --help
 Архив и удалённый путь в этом режиме условны. Демо не читает ключ,
 не запускает Docker и не подключается к серверу. Журнал остаётся в `logs/`.
 
-**Обычный CLI** не подключает имитацию. До получения модулей B и C можно
-выполнять `check --only tests` и смотреть справку. Команда, которой нужен
-отсутствующий модуль, остановится с кодом 1 и укажет его имя.
+**В этой ветке** через CLI можно запускать тесты и проверку Docker.
+Для `build` нужны Docker CLI, запущенный Docker и Dockerfile в проекте.
+
+```sh
+python main.py build --project ../web-app --startup-timeout 90
+```
+
+Модуль SFTP можно вызвать из Python, передав уже готовый архив.
+Остальные команды CLI требуют отсутствующих в этой ветке модулей
+проверки конфигураций и упаковки. При попытке выполнить такой шаг CLI
+сообщит имя недостающего модуля и завершится с кодом 1.
 
 ## Команды
 
@@ -55,11 +64,10 @@ python main.py check --only tests --project ../web-app \
   --python ../web-app/.venv/bin/python --test-timeout 60 -v
 ```
 
-После подключения B и C доступны, например, такие команды.
+После подключения проверки конфигураций и упаковки станут доступны команды ниже.
 
 ```sh
 python main.py check --project ../web-app --python ../web-app/.venv/bin/python
-python main.py build --project ../web-app --startup-timeout 90
 python main.py package --project ../web-app --exclude '*.db' --exclude 'data/*'
 python main.py deploy --project ../web-app --python ../web-app/.venv/bin/python \
   --host server.example.org --user deploy --remote-dir /srv/releases
@@ -125,25 +133,50 @@ python main.py deploy --project ../web-app --python ../web-app/.venv/bin/python 
   `-m pytest`. Пустой набор тестов, таймаут и ненулевой код прекращают проверку.
 - [log.py](log.py) настраивает вывод в файл и терминал.
 - [errors.py](errors.py) определяет общий класс `ProjectToolError`.
+- [docker_ops.py](docker_ops.py) собирает образ и проверяет запуск контейнера.
+- [ssh_transfer.py](ssh_transfer.py) отправляет готовый архив по SFTP.
 
-## Подключение других участников
+## Docker и отправка по SSH
 
-Рядом с `main.py` должны появиться четыре рабочих модуля.
+`docker_ops.check_docker(project, dockerfile)` собирает образ с уникальным
+тегом `ci-check:<id>`, запускает контейнер в фоне и ждёт его запуска.
+Если в образе есть HEALTHCHECK, нужен статус `healthy`, иначе контейнер
+должен проработать 10 секунд. После проверки контейнер и образ удаляются,
+в том числе при ошибке и Ctrl+C. Нужен запущенный Docker.
 
-| Владелец | Модуль | Функции |
-|---|---|---|
-| B | `validators.py` | `validate_configs`, `validate_env` |
-| B | `archive.py` | `create_archive` |
-| C | `docker_ops.py` | `check_docker` |
-| C | `ssh_transfer.py` | `send_archive` |
+`ssh_transfer.send_archive(archive_path, host=..., user=..., remote_dir=...,
+key_path=..., known_hosts=...)` отправляет архив по SFTP. Ключ сервера
+должен быть в `known_hosts`, ключ пользователя — без парольной фразы.
+Файл загружается под временным именем и переименовывается только после
+проверки размера. Существующий файл на сервере не перезаписывается.
 
-Используйте реализации по [контрактам](INTERFACES.md). Участники добавляют
-свои зависимости в общий requirements.txt. Копировать файлы из
-`tests/doubles/` в корень нельзя. Штатный CLI импортирует соответствующий
-модуль при выполнении его шага.
+```python
+from pathlib import Path, PurePosixPath
+from docker_ops import check_docker
+from ssh_transfer import send_archive
 
-`pytest` из корня запускает модульные и интеграционные тесты.
-`pytest tests/test_commands.py -v` показывает отдельные проверки порядка
-операций, параметров и остановки после ошибок. После получения модулей
-нужен отдельный прогон с реальным Docker и тестовым сервером, включая
-проверку содержимого архива и файла, доставленного на сервер.
+project = Path("../web-app").resolve()
+check_docker(project, project / "Dockerfile")
+send_archive(Path("artifacts/release.tar.gz").resolve(),
+             host="example.com", user="deploy",
+             remote_dir=PurePosixPath("/srv/releases"),
+             key_path=Path("keys/deploy_key").resolve(),
+             known_hosts=Path("keys/known_hosts").resolve())
+```
+
+Используйте файл `known_hosts` с проверенным ключом сервера.
+
+## Тесты
+
+`pytest` из корня запускает тесты CLI, Docker и SSH. Тесты команд
+проверяют порядок шагов и передачу параметров по сигнатурам
+`check_docker` и `send_archive`. Внешние вызовы Docker и сетевые
+подключения в тестах заменены имитациями.
+
+```sh
+pytest tests/test_commands.py -v
+pytest tests/test_docker_ops.py tests/test_ssh_transfer.py -v
+```
+
+Для полной проверки доставки потребуются модули `validators.py` и
+`archive.py`, запущенный Docker и тестовый сервер.

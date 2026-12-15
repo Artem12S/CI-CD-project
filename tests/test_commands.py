@@ -7,10 +7,12 @@ from unittest.mock import Mock, create_autospec
 import pytest
 
 from arguments import parse_arguments
+import docker_ops
 from errors import ProjectToolError
 import main
 import pipeline
-from tests.doubles import MODULES
+import ssh_transfer
+from tests.doubles import archive, validators
 
 
 DEPLOY = [
@@ -23,18 +25,18 @@ STEPS = ["config", "env", "tests", "docker", "archive", "ssh"]
 @pytest.fixture
 def operations(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for name, module in MODULES.items():
-        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setitem(sys.modules, "validators", validators)
+    monkeypatch.setitem(sys.modules, "archive", archive)
 
     # Общий Mock сохраняет порядок вызовов, autospec проверяет их аргументы.
     calls = Mock()
     functions = [
-        ("config", MODULES["validators"], "validate_configs"),
-        ("env", MODULES["validators"], "validate_env"),
+        ("config", validators, "validate_configs"),
+        ("env", validators, "validate_env"),
         ("tests", pipeline, "run_tests"),
-        ("docker", MODULES["docker_ops"], "check_docker"),
-        ("archive", MODULES["archive"], "create_archive"),
-        ("ssh", MODULES["ssh_transfer"], "send_archive"),
+        ("docker", docker_ops, "check_docker"),
+        ("archive", archive, "create_archive"),
+        ("ssh", ssh_transfer, "send_archive"),
     ]
     for name, module, function in functions:
         original = getattr(module, function)
