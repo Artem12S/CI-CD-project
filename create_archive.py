@@ -5,6 +5,7 @@
 # Code to create artifact archives for CI workflows
 
 from pathlib import Path
+from errors import ProjectToolError
 import shutil # file management
 import logging
 import subprocess
@@ -26,7 +27,7 @@ def create_archive(
     archiveFormat: str="gz",
     excludedPaths: tuple[Path, ...] = (),
     excludedFilesByPattern: tuple[str, ...] = (),
-) -> int:
+) -> Path:
     '''
     Create output artifact archive from provided path in requested format with requested files and other miscellaneous changes
     :param artifactInput: Root path (directory) of all the files that are supposed to be put into the archive
@@ -49,21 +50,25 @@ def create_archive(
 
     try:
         tempPath = Path('/tmp/CI-artifact/' + str(artifactInput))
-        #tempPath.mkdir(parents = True, exist_ok = False)
         shutil.copytree(str(artifactInput), str(tempPath))
     except FileExistsError: # TODO OBG: make randomized paths to not have this check be as annoying
         logger.error("Temporary directory for artifact output files already exists!")
-        return 1 # TODO global: assign unified definitions for return codes
+        raise ProjectToolError # TODO global: assign unified definitions for raises
+                               # TODO OBG:    sort out raised errors
 
     logger.info("Cleaning up")
 
     # Delete all bad folders
-    # TODO OBG: drop .git and other massive folders
+    # TODO OBG: optimize to drop files BEFORE they're copied (help for low-RAM systems)
+    # CHECK OBG: folder drop
+    excludedPaths = excludedPaths + ('.git', '.venv', 'venv', '__pycache__', '.pytest_cache')
     tempExcludedPaths = (Path('/tmp/CI-artifact/'+badPath) for badPath in excludedPaths)
     for badPath in tempExcludedPaths:
         shutil.rmtree(str(badPath))
     # Delete all bad files
-    # TODO OBG: drop secrets automatically
+    excludedFilesByPattern = excludedFilesByPattern + ('id_rsa', 'id_dsa', 'id_ed25519', 'id_ecdsa', '.env', '.env.*', '*.key', '*.pem')
+    # CHECK OBG: drop files by regex and direct name
+    # TODO OBG: do not drop .env.example
     for badFileReg in excludedFilesByPattern:
         for badFile in tempPath.rglob(badFileReg):        
             badFile.unlink()
@@ -75,63 +80,64 @@ def create_archive(
         # Pack everything into .tar and compress that instead
         if subprocess.run([tar_bin, "--help"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("You do not have functional tar - install tar or try using zip instead")
-                return 2
+                raise ProjectToolError
         if subprocess.run(f"{tar_bin} cf /tmp/CI-artifact/artifact.tar -C {str(tempPath)} .".split()).returncode != 0:
                 logger.error("tar has failed")
-                return 1
+                raise ProjectToolError
         shutil.rmtree(str(tempPath))
     
     # The following needs Python 3.10+
     # Safest way to test is to run --help and see if we get a 0 returned
+    # TODO OBG: Add -001, -002, -999 to avoid overwriting existing artifacts
     match archiveFormat:
         case "gz":
             if subprocess.run([gzip_bin, "--help"], stdout=subprocess.DEVNULL).returncode != 0:
                 # QoL: Fall through to other archivers and try to use them instead (really needed..?)
                 logger.error("You do not have functional gzip but are trying to use it - please install it, or select an archiving utility you have installed")
-                return 2 # TODO global: assign unified definitions for return codes
+                raise ProjectToolError
             if subprocess.run([gzip_bin, "/tmp/CI-artifact/artifact.tar"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("gzip has failed")
-                return 1
+                raise ProjectToolError
             shutil.move("/tmp/CI-artifact/artifact.tar.gz", str(artifactOutput))
         case "xz":
             if subprocess.run([xz_bin, "--help"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("You do not have functional xz but are trying to use it - please install it, or select an archiving utility you have installed")
-                return 2
+                raise ProjectToolError
             if subprocess.run([xz_bin, "-z", "/tmp/CI-artifact/artifact.tar"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("xz has failed")
-                return 1
+                raise ProjectToolError
             shutil.move("/tmp/CI-artifact/artifact.tar.xz", str(artifactOutput))
         case "bz2":
             if subprocess.run([bzip2_bin, "--help"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("You do not have functional bzip2 but are trying to use it - please install it, or select an archiving utility you have installed")
-                return 2
+                raise ProjectToolError
             if subprocess.run([bzip2_bin, "-z", "/tmp/CI-artifact/artifact.tar"], stdout=subprocess.DEVNULL) != 0:
                 logger.error("bzip2 has failed")
-                return 1
+                raise ProjectToolError
             shutil.move("/tmp/CI-artifact/artifact.tar.bz2", str(artifactOutput))
         case "zip":
             if subprocess.run([zip_bin, "--help"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("You do not have functional zip but are trying to use it - please install it, or select an archiving utility you have installed")
-                return 2
+                raise ProjectToolError
             if subprocess.run(f"{zip_bin} -q -m -r /tmp/CI-artifact/artifact.zip .".split(), cwd = tempPath).returncode != 0:
                 logger.error("zip has failed")
-                return 1
+                raise ProjectToolError
             shutil.move("/tmp/CI-artifact/artifact.zip", str(artifactOutput))
         case "lz4":
             if subprocess.run([lz4_bin, "--help"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("You do not have functional lz4 but are trying to use it - please install it, or select an archiving utility you have installed")
-                return 2
+                raise ProjectToolError
             if subprocess.run([lz4_bin, "--rm", "-2q", "/tmp/CI-artifact/artifact.tar"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("lz4 has failed")
-                return 1
+                raise ProjectToolError
             shutil.move("/tmp/CI-artifact/artifact.tar.lz4", str(artifactOutput))   
         case "zst": # QoL: ZSTD has every algorithm above, the requirement could be consolidated
             if subprocess.run([zstd_bin, "--help"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("You do not have functional zstd but are trying to use it - please install it, or select an archiving utility you have installed")
-                return 2
+                raise ProjectToolError
             if subprocess.run([zstd_bin, "-q", "--rm", "/tmp/CI-artifact/artifact.tar"], stdout=subprocess.DEVNULL).returncode != 0:
                 logger.error("zstd has failed")
-                return 1
+                raise ProjectToolError
             shutil.move("/tmp/CI-artifact/artifact.tar.zst", str(artifactOutput))
     
     shutil.rmtree("/tmp/CI-artifact")
