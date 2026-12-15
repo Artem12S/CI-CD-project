@@ -128,3 +128,18 @@ def test_internal_error_is_logged_without_terminal_traceback(tmp_path, flags):
     journal = path.read_text(encoding="utf-8")
     assert "Traceback" in journal
     assert "RuntimeError: internal failure" in journal
+
+
+def test_demo_runs_real_pytest_without_server(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "tests.demo"],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(MAIN.parent)},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ДЕМО" in result.stderr
+    assert "/srv/demo/" in result.stderr
+    journal, = (tmp_path / "logs").glob("*.log")
+    text = journal.read_text(encoding="utf-8")
+    assert "1 passed" in text
+    assert "Шаг SSH выполнен" in text

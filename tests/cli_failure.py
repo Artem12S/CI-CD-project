@@ -3,6 +3,7 @@
 import sys
 
 import main
+import pipeline
 
 
 def fail_tests(project, python, timeout):
@@ -11,5 +12,5 @@ def fail_tests(project, python, timeout):
 
 if __name__ == "__main__":
     # Подмена действует только в этом дочернем процессе.
-    main.run_tests = fail_tests
+    pipeline.run_tests = fail_tests
     sys.exit(main.main())

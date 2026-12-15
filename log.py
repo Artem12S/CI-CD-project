@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+import re
 from uuid import uuid4
 
 
@@ -28,16 +29,37 @@ def configure_log(path: Path | None = None, *, quiet: bool = False) -> Path:
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     file_handler = logging.FileHandler(path, encoding="utf-8")
-    file_handler.setFormatter(logging.Formatter(
-        "%(asctime)s %(levelname)s %(name)s: %(message)s"
-    ))
+    template = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+    file_handler.setFormatter(logging.Formatter(template))
     terminal_handler = logging.StreamHandler()
     # Порог меняется только у терминала, чтобы журнал сохранил все события.
     terminal_handler.setLevel(logging.WARNING if quiet else logging.INFO)
     # force=True заменяет старые обработчики при повторном вызове.
-    logging.basicConfig(
-        level=logging.DEBUG, format="%(message)s", force=True,
-        handlers=[file_handler, terminal_handler],
-    )
+    logging.basicConfig(level=logging.DEBUG, force=True, format="%(message)s",
+                        handlers=[file_handler, terminal_handler])
     logging.raiseExceptions = False
     return path
+
+
+def clean_output(output: str | bytes | None) -> str:
+    """Скрывает известные виды секретов в диагностике внешних процессов.
+
+    Args:
+        output: Текст, байты незавершённого процесса или None.
+
+    Returns:
+        Текст без блоков приватных ключей и значений известных параметров.
+        Произвольные секреты без меток функция распознать не может.
+    """
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+
+    # При таймауте конец блока ключа может отсутствовать.
+    key = (r"-----BEGIN [^-\n]*PRIVATE KEY-----.*?"
+           r"(-----END [^-\n]*PRIVATE KEY-----|\Z)")
+    output = re.sub(key, "[ключ скрыт]", output or "", flags=re.DOTALL)
+
+    # Скрываем значение до конца строки, сохраняя имя параметра.
+    names = r"(password|token|secret|api_key|ssh_key_path|authorization)"
+    return re.sub(names + r"[\"']?[ \t]*[:=].*", r"\1=[скрыто]", output,
+                  flags=re.IGNORECASE)

@@ -12,6 +12,7 @@ def launch():
     # В юнит-тестах заменяем только запуск внешнего процесса.
     with patch("pytest_runner.subprocess.run") as run:
         run.return_value.returncode = 0
+        run.return_value.stdout = ""
         yield run
 
 
@@ -79,3 +80,34 @@ def test_interpreter_symlink_is_preserved(tmp_path, monkeypatch, launch):
     run_tests(tmp_path, interpreter, 10)
 
     assert launch.call_args.args[0][0] == str(tmp_path / interpreter)
+
+
+def test_missing_pytest_in_selected_interpreter(tmp_path, launch):
+    launch.return_value.returncode = 1
+    launch.return_value.stdout = "python: No module named pytest\n"
+    with pytest.raises(CheckError, match="не установлен pytest"):
+        run_tests(tmp_path, Path("python"), 10)
+
+
+def test_pytest_failure_hides_token(tmp_path, launch, caplog):
+    launch.return_value.returncode = 1
+    launch.return_value.stdout = "API_TOKEN=example-value\nAssertionError"
+    caplog.set_level("DEBUG")
+
+    with pytest.raises(CheckError, match="тестов не прошли"):
+        run_tests(tmp_path, Path("python"), 10)
+
+    assert "example-value" not in caplog.text
+    assert "AssertionError" in caplog.text
+
+
+def test_timeout_hides_password(tmp_path, launch, caplog):
+    launch.side_effect = subprocess.TimeoutExpired(
+        "python", 10, output=b"password: example-value\nstarting"
+    )
+    caplog.set_level("DEBUG")
+    with pytest.raises(CheckError, match="Истёк таймаут"):
+        run_tests(tmp_path, Path("python"), 10)
+
+    assert "example-value" not in caplog.text
+    assert "starting" in caplog.text

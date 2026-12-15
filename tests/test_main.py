@@ -6,13 +6,14 @@ from unittest.mock import Mock
 import pytest
 
 import main as cli
+import pipeline
 from errors import ProjectToolError
 from pytest_runner import CheckError
 
 
 @pytest.fixture
 def command(monkeypatch):
-    # Подменяем функции там, где main ищет их после импорта.
+    # Подменяем функции там, где их вызывают после импорта.
     monkeypatch.setattr(sys, "argv", [
         "main.py", "check", "--only", "tests", "--project", "web app",
         "--python", "env/bin/python", "--log-file", "check.log",
@@ -21,7 +22,7 @@ def command(monkeypatch):
     configure = Mock(return_value=Path("check.log"))
     runner = Mock()
     monkeypatch.setattr(cli, "configure_log", configure)
-    monkeypatch.setattr(cli, "run_tests", runner)
+    monkeypatch.setattr(pipeline, "run_tests", runner)
     return configure, runner
 
 
@@ -29,8 +30,10 @@ def test_success_forwards_arguments(command, caplog):
     configure, runner = command
     with caplog.at_level(logging.INFO):
         assert cli.main() == 0
-    configure.assert_called_once_with(Path("check.log"), quiet=False)
-    runner.assert_called_once_with(Path("web app"), Path("env/bin/python"), 15)
+    configure.assert_called_once_with(Path.cwd() / "check.log", quiet=False)
+    runner.assert_called_once_with(
+        Path.cwd() / "web app", Path.cwd() / "env/bin/python", 15
+    )
     assert "Тесты прошли" in caplog.text
 
 

@@ -3,6 +3,7 @@ import logging
 import subprocess
 
 from errors import ProjectToolError
+from log import clean_output
 
 
 class CheckError(ProjectToolError):
@@ -30,27 +31,30 @@ def run_tests(project: Path, python: Path, timeout: int) -> None:
     if not project.is_dir():
         raise CheckError(f"Каталог проекта не найден: {project}")
 
-    # resolve() раскроет ссылку из venv и может выбрать системное окружение.
+    # Сохраняем символическую ссылку на Python виртуального окружения.
     interpreter = python.expanduser().absolute()
     logger = logging.getLogger(__name__)
     try:
-        # Собираем оба потока, иначе traceback pytest попадёт в терминал.
+        # Перехватываем оба потока для записи полного вывода pytest в журнал.
         result = subprocess.run([str(interpreter), "-m", "pytest"],
                                 cwd=project, timeout=timeout,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
                                 encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired as exc:
-        logger.debug("Вывод pytest перед таймаутом: %r", exc.output)
+        logger.debug("Вывод pytest перед таймаутом: %s",
+                     clean_output(exc.output))
         raise CheckError(f"Истёк таймаут pytest ({timeout} с)") from exc
     except OSError as exc:
         raise CheckError(f"Не удалось запустить Python: {exc}") from exc
 
-    logger.debug("Вывод pytest:\n%s", result.stdout)
-    # Код 5 означает пустой набор тестов. Для доставки это провал проверки.
+    logger.debug("Вывод pytest:\n%s", clean_output(result.stdout))
+    # pytest возвращает код 5, если не обнаружил ни одного теста.
     if result.returncode == 5:
         raise CheckError("Тесты не найдены")
     if result.returncode == 1:
+        if result.stdout.strip().endswith(": No module named pytest"):
+            raise CheckError("В выбранном окружении не установлен pytest")
         raise CheckError("Один или несколько тестов не прошли")
     if result.returncode:
         raise CheckError(f"pytest завершился с кодом {result.returncode}")

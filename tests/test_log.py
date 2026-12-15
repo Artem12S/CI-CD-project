@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from log import configure_log
+from log import clean_output, configure_log
 
 
 @pytest.fixture
@@ -76,3 +76,21 @@ def test_quiet_preserves_log_and_warnings(tmp_path, root_logger, capsys):
     journal = path.read_text(encoding="utf-8")
     for message in ("Диагностика", "Начало", "Предупреждение", "Ошибка"):
         assert message in journal
+
+
+def test_clean_output_keeps_diagnostics():
+    assert clean_output(None) == ""
+    assert clean_output("AssertionError") == "AssertionError"
+    assert clean_output(b"test\xff") == "test�"
+
+
+@pytest.mark.parametrize("text", [
+    "PASSWORD=sample",
+    "Authorization: Bearer sample",
+    "SSH_KEY_PATH = sample",
+    '{"api_key": "sample"}',
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nsample",
+    "-----BEGIN PRIVATE KEY-----\nsample\n-----END PRIVATE KEY-----",
+])
+def test_clean_output_hides_secret(text):
+    assert "sample" not in clean_output(text)
