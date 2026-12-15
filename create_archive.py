@@ -69,12 +69,19 @@ def _write_tar(stream, mode, entries):
             logger.error("tar has failed")
             raise ArchiveError
     shutil.rmtree(str(tempPath))'''
-    
-    with tarfile.open(fileobj=stream, mode=mode) as archive:
-        for path, name in entries:
-            # cannot use recursion to avoid putting in blacklisted files
-            # CHECK: aren't they already removed..?
-            archive.add(path, arcname=name, recursive=False)
+    # there is a bug with gzip for some reason and idk why
+    if "gz" not in mode:
+        with tarfile.open(fileobj=stream, mode=mode) as archive:
+            for path, name in entries:
+                # cannot use recursion to avoid putting in blacklisted files
+                # CHECK: aren't they already removed..?
+                archive.add(path, arcname=name, recursive=False)
+    else:
+        with tarfile.open(fileobj=stream, name='artifact.tar', mode=mode) as archive:
+            for path, name in entries:
+                # cannot use recursion to avoid putting in blacklisted files
+                # CHECK: aren't they already removed..?
+                archive.add(path, arcname=name, recursive=False)
 
 def _write_archive(stream, archive_format, entries):
     """Pack archive
