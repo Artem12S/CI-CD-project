@@ -1,3 +1,5 @@
+"""Обход проекта для проверки конфигураций и создания архива."""
+
 from collections.abc import Iterator
 from fnmatch import fnmatchcase
 import logging
@@ -5,10 +7,12 @@ from pathlib import Path
 import stat
 
 
+# Начало адаптации списка из file_handlers, коммит bd8635f.
 SKIP_DIRS = {
     ".git", ".venv", "venv", "__pycache__", ".pytest_cache",
     "node_modules", "logs", "artifacts",
 }
+# Конец адаптации.
 
 
 def project_entries(
@@ -16,23 +20,28 @@ def project_entries(
     exclude_paths: tuple[Path, ...],
     patterns: tuple[str, ...] = (),
 ) -> Iterator[Path]:
-    """Check the project
-    :param project: root of artifact
-    :param exclude_paths: absolute paths to drop
-    :param patterns: Files to look for that should be dropped
+    """Обходит проект без перехода по ссылкам на файлы и каталоги.
 
-    Yield paths to files that must be included
+    Args:
+        project: Абсолютный путь корня проекта.
+        exclude_paths: Абсолютные пути к файлам или целым каталогам.
+        patterns: Шаблоны для имени или относительного пути с разделителем /.
 
-    raise ValueError: path doesn't exist OR a path is relative
-    raise OSError: permission error likely
+    Yields:
+        Пути к обычным файлам и каталогам, кроме корня и исключений.
+
+    Raises:
+        ValueError: Передан относительный путь или отсутствует каталог.
+        OSError: Не удалось получить сведения о файле или открыть каталог.
     """
     if not project.is_absolute() or not project.is_dir():
-        raise ValueError(f"Please provide an absolute path to the root of your project instead of: {project}")
+        raise ValueError(f"Нужен абсолютный путь к каталогу: {project}")
 
+    # У жёстких ссылок на один файл совпадают устройство и inode.
     excluded = set()
     for path in exclude_paths:
         if not path.is_absolute():
-            raise ValueError("Please do not use relative paths")
+            raise ValueError("Пути исключений должны быть абсолютными")
         try:
             info = path.stat()
         except (FileNotFoundError, NotADirectoryError):
@@ -44,7 +53,7 @@ def project_entries(
         path = pending.pop()
         info = path.stat() if path == project else path.lstat()
         if stat.S_ISLNK(info.st_mode):
-            logging.getLogger(__name__).debug("Skipping symlink %s", path)
+            logging.getLogger(__name__).debug("Пропуск ссылки %s", path)
             continue
         if (info.st_dev, info.st_ino) in excluded:
             continue
@@ -60,19 +69,21 @@ def project_entries(
                 continue
             yield path
 
-        # reverse sort gives alphabetic order
+        # Стек извлекает последнего потомка первым.
         if directory:
             pending.extend(sorted(path.iterdir(), reverse=True))
 
 
 def _matches(name: str, relative: str, patterns: tuple[str, ...]) -> bool:
-    """Check file against glob patterns
+    """Сравнивает имя или путь с шаблонами без изменения регистра.
 
-    :param name: folder name
-    :param relative: path from root
-    :param patterns: user-set glob patterns to drop
+    Args:
+        name: Имя файла или каталога.
+        relative: Путь от корня проекта с разделителем /.
+        patterns: Исключения пользователя.
 
-    Return true if any template matches
+    Returns:
+        True при совпадении хотя бы одного шаблона.
     """
     for mask in patterns:
         target = relative if "/" in mask else name
