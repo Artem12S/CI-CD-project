@@ -121,8 +121,8 @@ def test_internal_error_is_logged_without_terminal_traceback(tmp_path, flags):
         cwd=MAIN.parent, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 1
-    assert "Непредвиденная ошибка" in result.stderr
-    assert str(path) in result.stderr
+    assert "Непредвиденная ошибка" in result.stdout
+    assert str(path) in result.stdout
     assert "Traceback" not in result.stdout + result.stderr
     assert "internal failure" not in result.stdout + result.stderr
     journal = path.read_text(encoding="utf-8")

@@ -26,7 +26,7 @@ def main() -> int:
         try:
             log_path = configure_log(args.log_file, quiet=args.quiet)
         except OSError as exc:
-            print(f"Не удалось открыть журнал: {exc}", file=sys.stderr)
+            print(f"Не удалось открыть журнал: {exc}")
             return 1
 
         logger.info("Журнал: %s", log_path)
@@ -37,7 +37,7 @@ def main() -> int:
         # Причину уже сообщил run_step. Повторять её в терминале не нужно.
         return 1
     except KeyboardInterrupt:
-        print("Выполнение прервано.", file=sys.stderr)
+        print("Выполнение прервано.")
         return 130
     except ImportError as exc:
         logger.debug("Ошибка импорта", exc_info=True)
@@ -46,12 +46,12 @@ def main() -> int:
         return 1
     except Exception:
         if log_path is None:
-            print("Не удалось подготовить запуск проверки.", file=sys.stderr)
+            print("Не удалось подготовить запуск проверки.")
         else:
             # Диагностика DEBUG доступна только в файле даже с --verbose.
             logger.debug("Непредвиденная ошибка", exc_info=True)
             print(f"Непредвиденная ошибка. Подробности в журнале: "
-                  f"{log_path}", file=sys.stderr)
+                  f"{log_path}")
         return 1
 
 

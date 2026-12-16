@@ -55,7 +55,7 @@ def test_log_error_stops_check(command, capsys):
     configure.side_effect = OSError("каталог недоступен")
     assert cli.main() == 1
     runner.assert_not_called()
-    assert "Не удалось открыть журнал" in capsys.readouterr().err
+    assert "Не удалось открыть журнал" in capsys.readouterr().out
 
 
 def test_default_settings_use_current_project_and_python(
@@ -131,9 +131,10 @@ def test_unexpected_error_is_reported_without_traceback(command, capsys):
     runner.side_effect = failure
 
     assert cli.main() == 1
-    output = capsys.readouterr().err
-    assert "Непредвиденная ошибка" in output
-    assert "check.log" in output
+    captured = capsys.readouterr()
+    assert "Непредвиденная ошибка" in captured.out
+    assert "check.log" in captured.out
+    output = captured.out + captured.err
     assert str(failure) not in output
     assert "Traceback" not in output
 
@@ -147,9 +148,9 @@ def test_preparation_failure(command, monkeypatch, capsys, stage):
 
     monkeypatch.setattr(cli, stage, fail)
     assert cli.main() == 1
-    output = capsys.readouterr().err
-    assert "Не удалось подготовить" in output
-    assert "Traceback" not in output
+    captured = capsys.readouterr()
+    assert "Не удалось подготовить" in captured.out
+    assert "Traceback" not in captured.out + captured.err
     runner.assert_not_called()
 
 
@@ -162,9 +163,9 @@ def test_preparation_interrupted(command, monkeypatch, capsys, stage):
 
     monkeypatch.setattr(cli, stage, interrupt)
     assert cli.main() == 130
-    output = capsys.readouterr().err
-    assert "Выполнение прервано" in output
-    assert "Traceback" not in output
+    captured = capsys.readouterr()
+    assert "Выполнение прервано" in captured.out
+    assert "Traceback" not in captured.out + captured.err
     runner.assert_not_called()
 
 
