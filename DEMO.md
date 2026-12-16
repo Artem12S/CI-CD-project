@@ -1,29 +1,27 @@
-# Локальная демонстрация за три шага
+# Полный deploy на одном ноутбуке
 
-Проверим копию проекта, запустим её тесты в Docker и передадим архив
-на SFTP-сервер на том же ноутбуке. В `integration-ac` архив создаёт Git,
-а отправку выполняет `send_archive`. Это отдельные проверки, полный `deploy`
-пока недоступен.
+Пример для macOS и Linux. Утилита проверяет копию проекта, запускает
+тесты на компьютере и в Docker, создаёт архив и передаёт его в локальный
+контейнер OpenSSH. Системный SSH-сервер включать не нужно.
 
-## Подготовка на каждом ноутбуке
+На каждом ноутбуке выполните [установку](README.md#установка).
+Понадобятся Git, Python 3.14, Docker для Linux-контейнеров и `ssh-keygen`.
+Заранее скачайте образы и зависимости, пройдя все шаги с интернетом.
+Команды выполняйте в одном терминале из корня ветки `dev` с активной
+`.venv`. Если используете Colima, сначала выполните `colima start`.
 
-Подойдёт Unix-система с Python 3.14, Git, `ssh-keygen` и Docker для
-Linux-контейнеров. Выполните [установку](README.md#установка).
-Все команды запускайте в одном терминале из корня репозитория
-с активной `.venv`. Если используете Colima, сначала выполните `colima start`.
-Нужен свободный локальный порт 2222. Заранее пройдите все шаги с интернетом,
-чтобы скачать образы и зависимости. Перед показом повторите подготовку.
-
-<details>
-<summary>1. Подготовить копию проекта и Dockerfile</summary>
+## 1. Подготовить копию проекта
 
 ```sh
 docker version
 DEMO=$(mktemp -d)
-export DEMO
 mkdir "$DEMO/app"
 git archive HEAD | tar -xf - -C "$DEMO/app"
-git archive --format=tar.gz -o "$DEMO/release.tar.gz" HEAD
+printf '{"mode":"demo"}\n' > "$DEMO/app/settings.json"
+printf 'mode: demo\n' > "$DEMO/app/config.yaml"
+printf 'DEBUG=No\nSSH_KEY_PATH=../key\n' > "$DEMO/app/.env"
+printf '.env\n**/__pycache__\n.pytest_cache\n*.db\n' > "$DEMO/app/.dockerignore"
+touch "$DEMO/app/demo.db"
 
 cat > "$DEMO/app/Dockerfile" <<'EOF'
 FROM python:3.14-slim
@@ -37,13 +35,10 @@ CMD ["sh", "-c", "python -m pytest -q && touch /tmp/passed && sleep 60"]
 EOF
 ```
 
-Контейнер получает статус `healthy` только после успешного pytest. Пауза даёт
-утилите время прочитать результат проверки и удалить контейнер.
+Команда `git archive` копирует файлы последнего коммита. Docker отмечает
+контейнер как `healthy` только после успешного запуска pytest.
 
-</details>
-
-<details>
-<summary>2. Запустить временный SFTP-сервер</summary>
+## 2. Запустить временный сервер
 
 ```sh
 docker build -q -t ci-demo-sftp - <<'EOF'
@@ -52,68 +47,62 @@ RUN apk add --no-cache openssh && adduser -D demo && passwd -d demo
 CMD ["sh","-c","ssh-keygen -A && exec /usr/sbin/sshd -D -e -o AuthenticationMethods=publickey -o AuthorizedKeysFile=/etc/ssh/demo.pub -o ForceCommand=internal-sftp"]
 EOF
 ssh-keygen -q -t ed25519 -N '' -f "$DEMO/key"
-SFTP=$(docker run --rm -d -p 127.0.0.1:2222:22 ci-demo-sftp)
+SFTP=$(docker run --rm -d -p 127.0.0.1::22 ci-demo-sftp)
+PORT=$(docker port "$SFTP" 22/tcp | cut -d: -f2)
 docker exec -i "$SFTP" sh -c 'cat > /etc/ssh/demo.pub' < "$DEMO/key.pub"
+for i in 1 2 3 4 5; do
+  if docker exec "$SFTP" test -s /etc/ssh/ssh_host_ed25519_key.pub; then break; fi
+  sleep 1
+done
+docker exec "$SFTP" cat /etc/ssh/ssh_host_ed25519_key.pub |
+  sed "s/^/[127.0.0.1]:$PORT /" > "$DEMO/known_hosts"
 ```
 
-У сервера отдельный тестовый пользователь. Закрытый ключ остаётся
-за пределами проекта. Системный SSH-сервер включать не нужно.
+Docker выбирает свободный порт на локальном интерфейсе. Закрытый ключ
+лежит за пределами проекта. Открытый ключ сервера получаем из контейнера.
 
-</details>
-
-## Что показать
-
-**1. Тесты и сборка.** В журнале видна сводка pytest. После сборки
-появится сообщение об успешном запуске и удалении контейнера.
+## 3. Показать полный цикл
 
 ```sh
-python main.py check --only tests --project "$DEMO/app" --log-file "$DEMO/test.log" -v
-tail -n 6 "$DEMO/test.log"
-python main.py build --project "$DEMO/app" --startup-timeout 90 -v
+python main.py deploy --project "$DEMO/app" --startup-timeout 90 -v \
+  --host 127.0.0.1 --port "$PORT" --user demo --remote-dir /home/demo \
+  --known-hosts "$DEMO/known_hosts" --exclude '*.db' \
+  --output "$DEMO/release.tar.gz" --log-file "$DEMO/deploy.log"
 ```
 
-**2. Передача по SFTP.** Возьмите открытый ключ сервера прямо из контейнера.
-Отправьте архив и сравните полученный файл с оригиналом.
+Покажите шесть шагов в терминале и строку с результатом pytest в журнале.
+Сравните полученный архив с исходным и проверьте список файлов.
 
 ```sh
-docker exec "$SFTP" cat /etc/ssh/ssh_host_ed25519_key.pub | sed 's/^/[127.0.0.1]:2222 /' > "$DEMO/known_hosts"
-if python - <<'PY'
-import os
-from pathlib import Path, PurePosixPath
-from ssh_transfer import send_archive, TransferError
-
-d = Path(os.environ["DEMO"])
-try:
-    print(send_archive(d / "release.tar.gz", host="127.0.0.1", port=2222,
-                       user="demo", remote_dir=PurePosixPath("/home/demo"),
-                       key_path=d / "key", known_hosts=d / "known_hosts"))
-except TransferError as error:
-    raise SystemExit(str(error))
-PY
-then
-  docker exec "$SFTP" cat /home/demo/release.tar.gz > "$DEMO/received.tar.gz"
-  cmp "$DEMO/release.tar.gz" "$DEMO/received.tar.gz" && echo "Файлы совпадают"
-fi
+grep 'passed in' "$DEMO/deploy.log"
+docker exec "$SFTP" cat /home/demo/release.tar.gz > "$DEMO/received.tar.gz"
+cmp "$DEMO/release.tar.gz" "$DEMO/received.tar.gz" && echo "Файлы совпадают"
+tar -tzf "$DEMO/received.tar.gz"
 ```
 
-Ожидаемый результат — `/home/demo/release.tar.gz` и `Файлы совпадают`.
-Повторите этот шаг, чтобы показать отказ от перезаписи существующего файла.
+В архиве должны быть исходники, Dockerfile, JSON и YAML. Файлы `.env`,
+`demo.db` и закрытый ключ в архив попасть не должны. При повторном показе
+используйте новое имя архива или повторите подготовку с начала.
 
-**3. Ошибка.** Укажите отсутствующий Dockerfile. Покажите понятное
-сообщение в терминале, путь к журналу и код завершения `1`.
+## 4. Показать ошибку
+
+Повредите YAML в копии. Проверка укажет строку и столбец, а команда
+завершится с кодом 1. Последняя команда восстанавливает файл.
 
 ```sh
-python main.py build --project "$DEMO/app" --dockerfile "$DEMO/app/Missing"
+printf 'mode: ]\n' > "$DEMO/app/config.yaml"
+python main.py check --only config --project "$DEMO/app"
 echo "$?"
+printf 'mode: demo\n' > "$DEMO/app/config.yaml"
 ```
 
 ## После показа
 
-Остановите сервер и удалите временный закрытый ключ. Контейнер удалится
-автоматически. Копия и журнал останутся во временном каталоге.
+Остановите сервер и удалите временный закрытый ключ. Копия, журнал
+и архив останутся во временной папке.
 
 ```sh
 docker stop "$SFTP"
 rm "${DEMO:?}/key"
-unset SFTP DEMO
+unset SFTP DEMO PORT
 ```
