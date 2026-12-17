@@ -97,7 +97,7 @@ def validate_configs(
     return count
 
 
-def _read_env(env_file: Path) -> dict[str, str]:
+def read_env(env_file: Path) -> dict[str, str]:
     """Извлекает два параметра без подстановки переменных процесса.
 
     Args:
@@ -157,7 +157,7 @@ def validate_env(project: Path, env_file: Path) -> Path:
     """
     if not project.is_absolute() or not project.is_dir():
         raise ValidationError("Нужен абсолютный путь к каталогу проекта")
-    values = _read_env(env_file)
+    values = read_env(env_file)
     if values.get("DEBUG", "").strip().lower() != "no":
         raise ValidationError("В .env требуется DEBUG=No")
     raw_key = values.get("SSH_KEY_PATH", "")

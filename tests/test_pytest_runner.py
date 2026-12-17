@@ -31,15 +31,11 @@ def test_runs_selected_interpreter_in_project(tmp_path, monkeypatch, launch):
     )
 
 
-def test_missing_project_stops_before_launch(tmp_path, launch):
-    with pytest.raises(CheckError, match="Каталог проекта не найден"):
-        run_tests(tmp_path / "missing", Path("python"), 10)
-    launch.assert_not_called()
-
-
-def test_regular_file_cannot_be_project(tmp_path, launch):
-    project = tmp_path / "project.py"
-    project.touch()
+@pytest.mark.parametrize("kind", ["missing", "file"])
+def test_invalid_project_stops_before_launch(tmp_path, launch, kind):
+    project = tmp_path / "project"
+    if kind == "file":
+        project.touch()
 
     with pytest.raises(CheckError, match="Каталог проекта не найден"):
         run_tests(project, Path("python"), 10)

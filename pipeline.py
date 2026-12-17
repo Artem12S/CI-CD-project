@@ -73,7 +73,10 @@ def run_pipeline(args: Namespace, log_path: Path) -> None:
         command = args.only
     project = args.project
     # В обычном режиме подробности шагов остаются в файле журнала.
-    details = logger.info if args.verbose else logger.debug
+    if args.verbose:
+        details = logger.info
+    else:
+        details = logger.debug
 
     # Импортируем только нужные модули, чтобы шаги работали независимо.
     if command in ("config", "check", "deploy"):

@@ -6,13 +6,14 @@ from unittest.mock import Mock, create_autospec
 
 import pytest
 
+import archive
 from arguments import parse_arguments
 import docker_ops
 from errors import ProjectToolError
 import main
 import pipeline
 import ssh_transfer
-from tests.doubles import archive, validators
+import validators
 
 
 DEPLOY = [
@@ -25,29 +26,22 @@ STEPS = ["config", "env", "tests", "docker", "archive", "ssh"]
 @pytest.fixture
 def operations(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(sys.modules, "validators", validators)
-    monkeypatch.setitem(sys.modules, "archive", archive)
-
-    # Общий Mock сохраняет порядок вызовов, autospec проверяет их аргументы.
     calls = Mock()
-    functions = [
-        ("config", validators, "validate_configs"),
-        ("env", validators, "validate_env"),
-        ("tests", pipeline, "run_tests"),
-        ("docker", docker_ops, "check_docker"),
-        ("archive", archive, "create_archive"),
-        ("ssh", ssh_transfer, "send_archive"),
-    ]
-    for name, module, function in functions:
+
+    def step(name, module, function, result=None):
+        # autospec проверяет аргументы, общий Mock запоминает порядок вызовов.
         original = getattr(module, function)
-        operation = create_autospec(original, return_value=None)
+        operation = create_autospec(original, return_value=result)
         monkeypatch.setattr(module, function, operation)
         calls.attach_mock(operation, name)
 
-    calls.config.return_value = 3
-    calls.env.return_value = tmp_path / "private key"
-    calls.archive.return_value = tmp_path / "ready.tar.gz"
-    calls.ssh.return_value = PurePosixPath("/srv/releases/ready.tar.gz")
+    step("config", validators, "validate_configs", 3)
+    step("env", validators, "validate_env", tmp_path / "private key")
+    step("tests", pipeline, "run_tests")
+    step("docker", docker_ops, "check_docker")
+    step("archive", archive, "create_archive", tmp_path / "ready.tar.gz")
+    step("ssh", ssh_transfer, "send_archive",
+         PurePosixPath("/srv/releases/ready.tar.gz"))
     monkeypatch.setattr(main, "configure_log", Mock(
         return_value=tmp_path / "current.log",
     ))
@@ -57,6 +51,14 @@ def operations(tmp_path, monkeypatch):
 def invoke(monkeypatch, arguments):
     monkeypatch.setattr(sys, "argv", ["main.py", *arguments])
     return main.main()
+
+
+def assert_invalid(operations, monkeypatch, arguments):
+    with pytest.raises(SystemExit) as exc:
+        invoke(monkeypatch, arguments)
+    assert exc.value.code == 2
+    main.configure_log.assert_not_called()
+    assert operations.mock_calls == []
 
 
 @pytest.mark.parametrize(("arguments", "expected"), [
@@ -181,11 +183,7 @@ def test_interrupt_before_archive(operations, monkeypatch):
     ["package", "--log-file", "out.tar.gz", "--output", "out.tar.gz"],
 ])
 def test_invalid_arguments_stop_before_log(operations, monkeypatch, arguments):
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, arguments)
-    assert exc.value.code == 2
-    main.configure_log.assert_not_called()
-    assert operations.mock_calls == []
+    assert_invalid(operations, monkeypatch, arguments)
 
 
 def test_repeat_package_gets_new_name(monkeypatch):
@@ -212,28 +210,30 @@ def test_log_and_input_alias_detected(operations, tmp_path, monkeypatch, kind):
         alias.hardlink_to(source)
     else:
         alias = tmp_path / "folder" / ".." / ".env"
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, ["package", "--log-file", str(alias)])
-    assert exc.value.code == 2
-    main.configure_log.assert_not_called()
+    assert_invalid(operations, monkeypatch,
+                   ["package", "--log-file", str(alias)])
     assert source.read_text(encoding="utf-8") == "test data"
 
 
 def test_unknown_home_stops_before_logging(operations, monkeypatch):
     monkeypatch.setattr(Path, "expanduser", Mock(side_effect=RuntimeError()))
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, ["build", "--project", "~unknown/project"])
-    assert exc.value.code == 2
-    main.configure_log.assert_not_called()
+    assert_invalid(operations, monkeypatch,
+                   ["build", "--project", "~unknown/project"])
 
 
 def test_unquoted_key_with_comment(operations, tmp_path, monkeypatch):
     (tmp_path / ".env").write_text(
         "DEBUG=No\nSSH_KEY_PATH=demo key  # comment\n", encoding="utf-8")
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, ["package", "--log-file", "demo key"])
-    assert exc.value.code == 2
-    main.configure_log.assert_not_called()
+    assert_invalid(operations, monkeypatch,
+                   ["package", "--log-file", "demo key"])
+
+
+def test_invalid_env_stops_before_logging(
+    operations, tmp_path, monkeypatch, capsys,
+):
+    (tmp_path / ".env").write_text('SSH_KEY_PATH="key', encoding="utf-8")
+    assert_invalid(operations, monkeypatch, ["package", "--log-file", "key"])
+    assert "Ошибка кавычек" in capsys.readouterr().err
 
 
 def test_separate_key_and_log(operations, tmp_path, monkeypatch):
@@ -249,19 +249,16 @@ def test_separate_key_and_log(operations, tmp_path, monkeypatch):
     (["deploy"], "Обязательные параметры"),
     (["check", "-q", "-v"], "несовместим"),
 ])
-def test_russian_argument_errors(args, expected, monkeypatch, capsys):
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, args)
-    assert exc.value.code == 2
+def test_russian_argument_errors(operations, monkeypatch, capsys,
+                                 args, expected):
+    assert_invalid(operations, monkeypatch, args)
     message = capsys.readouterr().err
     assert "Запуск:" in message
     assert expected in message
 
 
-def test_log_path_check_failure(operations, tmp_path, monkeypatch, capsys):
+def test_log_path_check_failure(operations, monkeypatch, capsys):
     monkeypatch.setattr(Path, "resolve", Mock(side_effect=PermissionError()))
-    with pytest.raises(SystemExit) as exc:
-        invoke(monkeypatch, ["build", "--log-file", "report.log"])
-    assert exc.value.code == 2
+    assert_invalid(operations, monkeypatch,
+                   ["build", "--log-file", "report.log"])
     assert "проверить путь" in capsys.readouterr().err
-    main.configure_log.assert_not_called()

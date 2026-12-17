@@ -71,36 +71,22 @@ def test_default_settings_use_current_project_and_python(
     runner.assert_called_once_with(tmp_path, Path(sys.executable), 300)
 
 
-def test_invalid_timeout(command, monkeypatch, capsys):
+@pytest.mark.parametrize(("flags", "expected"), [
+    (["--test-timeout", "0"], ("--test-timeout", "должен быть положительным")),
+    (["--verbose", "-q"], ("--quiet", "--verbose")),
+])
+def test_invalid_options(command, monkeypatch, capsys, flags, expected):
     configure, runner = command
-    monkeypatch.setattr(sys, "argv", [
-        "main.py", "check", "--only", "tests", "--test-timeout", "0",
-    ])
-
+    monkeypatch.setattr(sys, "argv", ["main.py", "check", "--only", "tests",
+                                      *flags])
     # argparse останавливает запуск до открытия журнала и вызова pytest.
     with pytest.raises(SystemExit) as error:
         cli.main()
 
     assert error.value.code == 2
     output = capsys.readouterr().err
-    assert "--test-timeout должен быть положительным" in output
-    configure.assert_not_called()
-    runner.assert_not_called()
-
-
-def test_conflicting_modes(command, monkeypatch, capsys):
-    configure, runner = command
-    monkeypatch.setattr(sys, "argv", [
-        "main.py", "check", "--only", "tests", "--verbose", "-q",
-    ])
-
-    with pytest.raises(SystemExit) as error:
-        cli.main()
-
-    assert error.value.code == 2
-    output = capsys.readouterr().err
-    assert "--quiet" in output
-    assert "--verbose" in output
+    for text in expected:
+        assert text in output
     configure.assert_not_called()
     runner.assert_not_called()
 
@@ -140,37 +126,23 @@ def test_unexpected_error_is_reported_without_traceback(command, capsys):
 
 
 @pytest.mark.parametrize("stage", ["parse_arguments", "configure_log"])
-def test_preparation_failure(command, monkeypatch, capsys, stage):
+@pytest.mark.parametrize(("error", "code", "message"), [
+    (RuntimeError("сбой подготовки"), 1, "Не удалось подготовить"),
+    (KeyboardInterrupt(), 130, "Выполнение прервано"),
+])
+def test_preparation_failure(command, monkeypatch, capsys, stage,
+                             error, code, message):
     _, runner = command
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("сбой подготовки")
-
-    monkeypatch.setattr(cli, stage, fail)
-    assert cli.main() == 1
+    monkeypatch.setattr(cli, stage, Mock(side_effect=error))
+    assert cli.main() == code
     captured = capsys.readouterr()
-    assert "Не удалось подготовить" in captured.out
-    assert "Traceback" not in captured.out + captured.err
-    runner.assert_not_called()
-
-
-@pytest.mark.parametrize("stage", ["parse_arguments", "configure_log"])
-def test_preparation_interrupted(command, monkeypatch, capsys, stage):
-    _, runner = command
-
-    def interrupt(*args, **kwargs):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(cli, stage, interrupt)
-    assert cli.main() == 130
-    captured = capsys.readouterr()
-    assert "Выполнение прервано" in captured.out
+    assert message in captured.out
     assert "Traceback" not in captured.out + captured.err
     runner.assert_not_called()
 
 
 def test_failure_writing_final_result(command, monkeypatch):
     _, runner = command
-    monkeypatch.setattr(cli, "log_failed", lambda: True)
+    monkeypatch.setattr(cli, "log_failed", Mock(return_value=True))
     assert cli.main() == 1
     runner.assert_called_once()

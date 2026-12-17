@@ -1,8 +1,6 @@
 import logging
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 from uuid import uuid4
 
@@ -11,42 +9,6 @@ class _Journal(logging.FileHandler):
     """Файловый обработчик. failed отмечает потерю записи после открытия."""
 
     failed = False
-
-    def _open(self):
-        """Открывает новый файл или проверяет уже открытый перед записью.
-
-        Returns:
-            Текстовый поток журнала, готовый к добавлению записей.
-
-        Raises:
-            OSError: Выбран чужой файл, ссылка или специальный файл.
-        """
-        path = Path(self.baseFilename)
-        try:
-            return path.open("x", encoding="utf-8")
-        except FileExistsError:
-            pass
-
-        # Проверяем тот же дескриптор, в который затем будем писать.
-        if not path.is_file() or path.is_symlink():
-            raise OSError("Журнал должен быть обычным файлом без ссылок")
-        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
-        stream = os.fdopen(os.open(path, flags), "a+", encoding="utf-8")
-        try:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise OSError("Журнал должен быть обычным файлом без ссылок")
-            stream.seek(0)
-            prefix = stream.buffer.read(100)
-            pattern = rb"\d{4}-\d{2}-\d{2} [\d:,]+ "
-            if not (re.match(b"CI-CD " + pattern, prefix) or
-                    re.match(pattern + rb"INFO (__main__|main): ", prefix)):
-                raise OSError("Укажите новый файл или журнал этой программы")
-            stream.seek(0, os.SEEK_END)
-            return stream
-        except BaseException:
-            stream.close()
-            raise
 
     def handleError(self, record):
         """Сообщает о первой ошибке записи без обращения к самому журналу.
@@ -68,17 +30,29 @@ def log_failed() -> bool:
     Returns:
         True после ошибки записи в файл.
     """
-    return any(isinstance(h, _Journal) and h.failed
-               for h in logging.getLogger().handlers)
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, _Journal) and handler.failed:
+            return True
+    return False
+
+
+def _show_in_terminal(record: logging.LogRecord) -> bool:
+    """Оставляет техническую диагностику Paramiko в файле.
+
+    Args:
+        record: Запись, которую получил обработчик терминала.
+
+    Returns:
+        True для сообщений за пределами Paramiko.
+    """
+    return record.name.split(".")[0] != "paramiko"
 
 
 def configure_log(path: Path | None = None, *, quiet: bool = False) -> Path:
     """Настраивает корневой логгер CLI для записи в UTF-8 и вывода в stderr.
 
-    Каждый вызов заменяет обработчики корневого логгера. Если файл уже
-    существует, дополняется только журнал этой программы. Диагностика DEBUG,
-    включая traceback, сохраняется в файл. По умолчанию терминал получает
-    INFO и выше.
+    Каждый вызов создаёт новый журнал и заменяет прежние обработчики.
+    Диагностика DEBUG, включая traceback, сохраняется в файле.
 
     Args:
         path: Путь к журналу. Родительские каталоги создаются при открытии.
@@ -90,20 +64,21 @@ def configure_log(path: Path | None = None, *, quiet: bool = False) -> Path:
         Путь к открытому журналу.
 
     Raises:
-        OSError: Если каталог или файл недоступен для записи.
+        OSError: Путь уже занят или файл невозможно создать.
     """
     if path is None:
         path = Path("logs") / f"run-{uuid4().hex}.log"
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    file_handler = _Journal(path, encoding="utf-8")
+    # Режим x создаёт файл только при свободном имени.
+    try:
+        file_handler = _Journal(path, mode="x", encoding="utf-8")
+    except FileExistsError as exc:
+        raise FileExistsError(f"Файл уже существует: {path}") from exc
     template = "CI-CD %(asctime)s %(levelname)s %(name)s: %(message)s"
     file_handler.setFormatter(logging.Formatter(template))
     terminal_handler = logging.StreamHandler()
-    # Paramiko пишет traceback отдельными сообщениями уровня ERROR.
-    terminal_handler.addFilter(
-        lambda record: record.name.split(".")[0] != "paramiko"
-    )
+    terminal_handler.addFilter(_show_in_terminal)
     terminal_handler.setLevel(logging.WARNING if quiet else logging.INFO)
     # force=True заменяет старые обработчики при повторном вызове.
     logging.basicConfig(level=logging.DEBUG, force=True, format="%(message)s",

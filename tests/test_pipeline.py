@@ -18,11 +18,7 @@ def fixed_clock(monkeypatch):
 
 def test_step_returns_result_and_forwards_arguments(caplog, fixed_clock):
     result = Path("release.tar.gz")
-    calls = []
-
-    def archive(project, *, output):
-        calls.append(project)
-        return output
+    archive = Mock(return_value=result)
 
     with caplog.at_level(logging.INFO):
         actual = pipeline.run_step(
@@ -30,7 +26,7 @@ def test_step_returns_result_and_forwards_arguments(caplog, fixed_clock):
         )
 
     assert actual is result
-    assert calls == [Path("project")]
+    archive.assert_called_once_with(Path("project"), output=result)
     assert caplog.messages == [
         "Запуск Архивирование",
         "Шаг Архивирование выполнен за 2.5 с",
@@ -47,15 +43,8 @@ def test_step_returns_result_and_forwards_arguments(caplog, fixed_clock):
 def test_failed_step_preserves_exception_and_stops_sequence(
     error, level, message, caplog, fixed_clock,
 ):
-    calls = []
-
-    def fail():
-        calls.append("Проверка")
-        raise error
-
-    def send():
-        calls.append("Отправка")
-
+    fail = Mock(side_effect=error)
+    send = Mock()
     caplog.set_level(logging.DEBUG)
     with pytest.raises(type(error)) as raised:
         pipeline.run_step("Проверка", fail)
@@ -63,7 +52,8 @@ def test_failed_step_preserves_exception_and_stops_sequence(
 
     # Повторный raise должен передать тот же объект исключения.
     assert raised.value is error
-    assert calls == ["Проверка"]
+    fail.assert_called_once_with()
+    send.assert_not_called()
     start, failure = caplog.records
     assert start.message == "Запуск Проверка"
     assert failure.levelno == level

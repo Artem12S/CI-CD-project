@@ -1,7 +1,6 @@
 """Команды CLI, проверка аргументов и подготовка путей."""
 
 import argparse
-import re
 from pathlib import Path, PurePosixPath
 import sys
 from uuid import uuid4
@@ -71,6 +70,27 @@ def local_path(value: str) -> Path:
         raise argparse.ArgumentTypeError("неизвестная домашняя папка") from exc
 
 
+def positive_int(value: str) -> int:
+    """Проверяет таймаут при разборе команды.
+
+    Args:
+        value: Число секунд из командной строки.
+
+    Returns:
+        Положительное целое число.
+
+    Raises:
+        argparse.ArgumentTypeError: Некорректное число секунд.
+    """
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("ожидалось целое число") from exc
+    if number <= 0:
+        raise argparse.ArgumentTypeError("таймаут должен быть положительным")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Создаёт описание команд и их параметров.
 
@@ -88,7 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
         cmd.add_argument("--project", type=local_path, default=Path.cwd(),
                          help="каталог проекта (по умолчанию текущий)")
         cmd.add_argument("--log-file", type=local_path,
-                         help="новый файл или журнал утилиты (logs/)")
+                         help="путь нового журнала (по умолчанию в logs/)")
         # Начало адаптации из Python Argparse Tutorial, Conflicting options.
         # https://docs.python.org/3.14/howto/argparse.html#conflicting-options
         group = cmd.add_mutually_exclusive_group()
@@ -103,16 +123,16 @@ def build_parser() -> argparse.ArgumentParser:
     for cmd in (check, deploy):
         cmd.add_argument("--python", type=local_path, default=sys.executable,
                          help="интерпретатор (по умолчанию Python CLI)")
-        cmd.add_argument("--test-timeout", type=int, default=300,
+        cmd.add_argument("--test-timeout", type=positive_int, default=300,
                          help="таймаут pytest, с (300)")
     for cmd in (check, package, deploy):
         cmd.add_argument("--env-file", type=local_path, help=".env проекта")
     for cmd in (build, deploy):
         cmd.add_argument("--dockerfile", type=local_path,
                          help="по умолчанию Dockerfile в корне проекта")
-        cmd.add_argument("--build-timeout", type=int, default=600,
+        cmd.add_argument("--build-timeout", type=positive_int, default=600,
                          help="таймаут сборки, с (600)")
-        cmd.add_argument("--startup-timeout", type=int, default=60,
+        cmd.add_argument("--startup-timeout", type=positive_int, default=60,
                          help="ожидание запуска, с (60, минимум 10)")
     for cmd in (package, deploy):
         cmd.add_argument("--output", type=local_path,
@@ -125,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     deploy.add_argument("--remote-dir", type=PurePosixPath, required=True,
                         help="абсолютный путь каталога на сервере")
     deploy.add_argument("--port", type=int, default=22, help="порт SSH (22)")
-    deploy.add_argument("--ssh-timeout", type=int, default=30,
+    deploy.add_argument("--ssh-timeout", type=positive_int, default=30,
                         help="таймаут операции SSH, с (30)")
     deploy.add_argument("--known-hosts", type=local_path,
                         default="~/.ssh/known_hosts",
@@ -172,24 +192,21 @@ def _check_log_path(args: argparse.Namespace) -> None:
             option = "--" + name.replace("_", "-")
             raise ValueError(f"Укажите разные файлы для --log-file и {option}")
 
-    # До открытия журнала защищаем даже ещё не созданный путь ключа.
+    # Проверяем путь ключа до открытия журнала, даже если ключ ещё не создан.
     env = getattr(args, "env_file", None)
     if not env or not env.is_file():
         return
     if getattr(args, "only", None) in ("config", "tests"):
         return
-    for line in env.read_text(encoding="utf-8").splitlines():
-        name, _, value = line.partition("=")
-        if name.strip() != "SSH_KEY_PATH":
-            continue
-        value = value.strip()
-        if value.startswith(("'", '"')):
-            value = value[1:].partition(value[0])[0]
-        else:
-            value = re.split(r"(?<!\S)#", value, maxsplit=1)[0].strip()
-        key = args.project / Path(value).expanduser()
-        if value and _same_path(log, key):
-            raise ValueError("Журнал совпадает с файлом SSH_KEY_PATH")
+
+    from validators import read_env, ValidationError
+
+    try:
+        value = read_env(env).get("SSH_KEY_PATH")
+    except ValidationError as exc:
+        raise ValueError(f"Не удалось проверить --log-file: {exc}") from exc
+    if value and _same_path(log, args.project / Path(value).expanduser()):
+        raise ValueError("Журнал совпадает с файлом SSH_KEY_PATH")
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -224,11 +241,6 @@ def parse_arguments() -> argparse.Namespace:
         if not 1 <= args.port <= 65535:
             parser.error("--port должен быть в диапазоне от 1 до 65535")
 
-    # argparse превращает дефисы в именах параметров в подчёркивания.
-    for name, value in vars(args).items():
-        option = "--" + name.replace("_", "-")
-        if name.endswith("_timeout") and value <= 0:
-            parser.error(f"{option} должен быть положительным")
     try:
         _check_log_path(args)
     except (OSError, UnicodeError, RuntimeError):

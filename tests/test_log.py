@@ -23,15 +23,18 @@ def root_logger(monkeypatch):
 
 
 def test_reconfigure_writes_each_message_once(tmp_path, root_logger, capsys):
-    path = tmp_path / "nested" / "check.log"
-    configure_log(path)
+    first = configure_log(tmp_path / "nested" / "first.log")
     root_logger.info("Начало проверки")
-    assert configure_log(path) == path
+    second = configure_log(tmp_path / "second.log")
     root_logger.warning("Результат проверки")
 
-    for output in (path.read_text(encoding="utf-8"), capsys.readouterr().err):
-        assert output.count("Начало проверки") == 1
-        assert output.count("Результат проверки") == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "Начало проверки", "Результат проверки"
+    ]
+    for path, message in [(first, "Начало проверки"),
+                          (second, "Результат проверки")]:
+        line, = path.read_text(encoding="utf-8").splitlines()
+        assert line.endswith(message)
 
 
 def test_default_creates_new_log_per_run(tmp_path, monkeypatch, root_logger):
@@ -106,16 +109,16 @@ def test_ssh_traceback_goes_to_file_only(tmp_path, root_logger, capsys, name):
 
 
 @pytest.mark.parametrize("data", [b"", b"private", b"CI-CD project", b"\xff"])
-def test_never_append_to_foreign_file(tmp_path, root_logger, data):
+def test_existing_file_is_preserved(tmp_path, root_logger, data):
     path = tmp_path / "existing.log"
     path.write_bytes(data)
-    with pytest.raises(OSError):
+    with pytest.raises(FileExistsError):
         configure_log(path)
     assert path.read_bytes() == data
 
 
 @pytest.mark.parametrize("link", ["symlink", "hardlink"])
-def test_do_not_append_via_links(tmp_path, root_logger, link):
+def test_existing_link_is_rejected(tmp_path, root_logger, link):
     journal = configure_log(tmp_path / "journal")
     root_logger.info("Запись")
     before = journal.read_bytes()
@@ -124,9 +127,18 @@ def test_do_not_append_via_links(tmp_path, root_logger, link):
         alias.symlink_to(journal)
     else:
         alias.hardlink_to(journal)
-    with pytest.raises(OSError):
+    with pytest.raises(FileExistsError):
         configure_log(alias)
     assert journal.read_bytes() == before
+
+
+def test_dangling_link_cannot_create_log(tmp_path, root_logger):
+    alias = tmp_path / "alias"
+    target = tmp_path / "missing"
+    alias.symlink_to(target)
+    with pytest.raises(FileExistsError):
+        configure_log(alias)
+    assert not target.exists()
 
 
 def test_disk_failure_stops_next_step(tmp_path, root_logger, capsys):
