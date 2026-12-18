@@ -11,12 +11,14 @@ REMOTE = PurePosixPath("/srv/releases")
 
 
 @pytest.fixture
+# Создаёт временный архив-заглушку для теста передачи.
 def archive(tmp_path):
     path = tmp_path / "release.tar.gz"
     path.write_bytes(b"data")
     return path
 
 
+# Имитирует stat: на сервере существует только целевой каталог.
 def remote_stat(path):
     # На сервере есть только папка REMOTE.
     if path != str(REMOTE):
@@ -24,6 +26,7 @@ def remote_stat(path):
 
 
 @pytest.fixture
+# Создаёт Mock SFTP-клиента с заданным состоянием удалённых путей.
 def sftp():
     client = Mock()
     client.stat.side_effect = remote_stat
@@ -31,6 +34,7 @@ def sftp():
 
 
 @pytest.fixture
+# Подменяет Paramiko SSHClient и связывает его с Mock SFTP.
 def client(monkeypatch, sftp):
     ssh = Mock()
     ssh.open_sftp.return_value = sftp
@@ -39,6 +43,7 @@ def client(monkeypatch, sftp):
     return ssh
 
 
+# Вызывает send_archive с безопасными тестовыми параметрами.
 def send(archive, **kwargs):
     options = {"host": "example.com", "user": "deploy", "remote_dir": REMOTE,
                "key_path": archive.parent / "id_ed25519",
@@ -47,6 +52,7 @@ def send(archive, **kwargs):
     return send_archive(archive, **options)
 
 
+# Проверяет успешную передачу, параметры безопасности, rename и закрытие клиентов.
 def test_send_archive_success(archive, client, sftp):
     assert send(archive, port=2222, timeout=5) == REMOTE / "release.tar.gz"
 
@@ -77,6 +83,7 @@ def test_send_archive_success(archive, client, sftp):
     (paramiko.SSHException("not found in known_hosts"), "Не удалось"),
     (TimeoutError("timed out"), "Не удалось подключиться"),
 ])
+# Проверяет понятные ошибки Paramiko и сохранение исходной причины.
 def test_connect_errors(client, tmp_path, error, message):
     client.connect.side_effect = error
     with pytest.raises(TransferError, match=message) as raised:
@@ -90,6 +97,7 @@ def test_connect_errors(client, tmp_path, error, message):
     FileNotFoundError("known_hosts"),
     paramiko.hostkeys.InvalidHostKey("line", ValueError("base64")),
 ])
+# Проверяет отказ при ошибочном или нечитаемом known_hosts.
 def test_bad_known_hosts(client, tmp_path, error):
     client.load_host_keys.side_effect = error
     with pytest.raises(TransferError, match="known_hosts"):
@@ -98,6 +106,7 @@ def test_bad_known_hosts(client, tmp_path, error):
     client.connect.assert_not_called()
 
 
+# Проверяет запрет перезаписи существующего удалённого файла.
 def test_existing_file_is_not_overwritten(archive, sftp):
     sftp.stat.side_effect = None
     with pytest.raises(TransferError, match="уже существует"):
@@ -105,11 +114,13 @@ def test_existing_file_is_not_overwritten(archive, sftp):
     sftp.put.assert_not_called()
 
 
+# Проверяет ошибку отсутствующего удалённого каталога.
 def test_missing_remote_dir(archive, sftp):
     with pytest.raises(TransferError, match="Папка на сервере не найдена"):
         upload(sftp, archive, PurePosixPath("/missing"))
 
 
+# Проверяет удаление .part и отсутствие rename при сбое загрузки.
 def test_failed_upload_removes_temp_file(archive, client, sftp):
     sftp.put.side_effect = OSError("size mismatch")
     with pytest.raises(TransferError, match="size mismatch"):
@@ -121,6 +132,7 @@ def test_failed_upload_removes_temp_file(archive, client, sftp):
     client.close.assert_called_once()
 
 
+# Проверяет, что сбой удаления .part не затирает исходную ошибку.
 def test_remove_error_keeps_original_error(archive, sftp, caplog):
     error = OSError("connection lost")
     sftp.put.side_effect = error
@@ -137,24 +149,28 @@ def test_remove_error_keeps_original_error(archive, sftp, caplog):
     ({"port": 70000}, "Некорректный порт"),
     ({"timeout": 0}, "Таймаут SSH"),
 ])
+# Проверяет валидацию параметров без подключения к серверу.
 def test_invalid_arguments(archive, client, kwargs, message):
     with pytest.raises(TransferError, match=message):
         send(archive, **kwargs)
     client.connect.assert_not_called()
 
 
+# Проверяет отказ при отсутствии локального архива.
 def test_missing_archive(tmp_path, client):
     with pytest.raises(TransferError, match="Архив не найден"):
         send(tmp_path / "missing.tar.gz")
 
 
 @pytest.mark.parametrize("option", ["key_path", "known_hosts"])
+# Проверяет обязательность абсолютных путей ключа и known_hosts.
 def test_relative_key_files(archive, client, option):
     with pytest.raises(TransferError, match="абсолютные"):
         send(archive, **{option: archive.relative_to(archive.parent)})
     client.connect.assert_not_called()
 
 
+# Проверяет обработку некорректной кодировки known_hosts.
 def test_non_utf8_known_hosts(tmp_path, monkeypatch):
     hosts = tmp_path / "known_hosts"
     hosts.write_bytes(b"\xff")
@@ -166,6 +182,7 @@ def test_non_utf8_known_hosts(tmp_path, monkeypatch):
     network.assert_not_called()
 
 
+# Проверяет закрытие ресурсов и логирование вторичных ошибок.
 def test_cleanup_after_transfer_failure(archive, client, sftp, caplog):
     original = OSError("upload failed")
     sftp.put.side_effect = original
@@ -182,6 +199,7 @@ def test_cleanup_after_transfer_failure(archive, client, sftp, caplog):
     client.close.assert_called_once()
 
 
+# Проверяет закрытие клиента после ошибки подключения.
 def test_cleanup_after_connect_failure(client, archive):
     client.connect.side_effect = paramiko.AuthenticationException()
     client.close.side_effect = OSError("secondary")
@@ -190,6 +208,7 @@ def test_cleanup_after_connect_failure(client, archive):
     client.close.assert_called_once()
 
 
+# Проверяет закрытие обоих клиентов при ошибке настройки SFTP.
 def test_sftp_setup_failure_closes_both(archive, client, sftp):
     sftp.get_channel.return_value.settimeout.side_effect = EOFError("lost")
     with pytest.raises(TransferError, match="lost"):
@@ -199,6 +218,7 @@ def test_sftp_setup_failure_closes_both(archive, client, sftp):
     sftp.put.assert_not_called()
 
 
+# Проверяет обработку ошибки закрытия после успешной передачи.
 def test_failed_close_after_success_is_reported(archive, client, sftp):
     sftp.close.side_effect = OSError("close failed")
     with pytest.raises(TransferError, match="close failed"):
@@ -206,6 +226,7 @@ def test_failed_close_after_success_is_reported(archive, client, sftp):
     client.close.assert_called_once()
 
 
+# Проверяет сохранение KeyboardInterrupt при сбое очистки.
 def test_interrupt_kept_when_cleanup_fails(archive, client, sftp):
     sftp.put.side_effect = KeyboardInterrupt()
     sftp.close.side_effect = OSError("close failed")
@@ -215,10 +236,12 @@ def test_interrupt_kept_when_cleanup_fails(archive, client, sftp):
     client.close.assert_called_once()
 
 
+# Проверяет таймаут зависшего открытия SFTP.
 def test_sftp_timeout_during_open(archive, client, monkeypatch):
     timer = Mock()
     monkeypatch.setattr(ssh_transfer, "Timer", timer)
 
+    # Имитирует обрыв соединения после срабатывания таймера.
     def stall():
         timer.call_args.args[1]()
         raise EOFError("closed")
@@ -231,10 +254,12 @@ def test_sftp_timeout_during_open(archive, client, monkeypatch):
     client.close.assert_called()
 
 
+# Проверяет закрытие канала, открывшегося после таймаута.
 def test_late_sftp_channel_is_closed(archive, client, sftp, monkeypatch):
     timer = Mock()
     monkeypatch.setattr(ssh_transfer, "Timer", timer)
 
+    # Возвращает канал уже после таймаута, чтобы проверить его закрытие.
     def delayed():
         timer.call_args.args[1]()
         return sftp
@@ -246,6 +271,7 @@ def test_late_sftp_channel_is_closed(archive, client, sftp, monkeypatch):
     sftp.put.assert_not_called()
 
 
+# Проверяет преобразование EOF при открытии SFTP.
 def test_open_sftp_eof_is_transfer_error(archive, client):
     client.open_sftp.side_effect = EOFError("connection closed")
     with pytest.raises(TransferError, match="connection closed") as caught:

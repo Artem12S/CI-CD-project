@@ -15,6 +15,7 @@ class TransferError(ProjectToolError):
     """Ошибка подключения по SSH или передачи архива."""
 
 
+# Проверяет локальный архив, адрес сервера, удалённый каталог, порт и таймаут до подключения.
 def check_arguments(archive_path: Path, host: str, user: str,
                     remote_dir: PurePosixPath, port: int,
                     timeout: int) -> None:
@@ -47,6 +48,7 @@ def check_arguments(archive_path: Path, host: str, user: str,
         raise TransferError("Таймаут SSH должен быть положительным")
 
 
+# Создаёт SSH-соединение Paramiko по ключу с проверкой known_hosts и безопасной политикой доверия.
 def connect(host: str, user: str, port: int, key_path: Path,
             known_hosts: Path, timeout: int) -> paramiko.SSHClient:
     """Подключается к серверу по ключу с проверкой known_hosts.
@@ -99,6 +101,7 @@ def connect(host: str, user: str, port: int, key_path: Path,
             _close_after_error(client)
 
 
+# Пытается закрыть соединение после ошибки, не затирая исходное исключение вторичной ошибкой close.
 def _close_after_error(connection):
     """Закрывает соединение, сохраняя исходную причину сбоя.
 
@@ -116,6 +119,7 @@ def _close_after_error(connection):
 
 
 @contextmanager
+# Даёт with-интерфейс для гарантированного закрытия SSH/SFTP-соединения.
 def _closing(connection):
     """Закрывает соединение даже при ошибке передачи или прерывании.
 
@@ -134,6 +138,7 @@ def _closing(connection):
         connection.close()
 
 
+# Открывает SFTP-канал с отдельным таймаутом и закрывает клиент при зависании.
 def _open_sftp(client, timeout):
     """Ограничивает ожидание ответа сервера при запуске SFTP.
 
@@ -150,6 +155,7 @@ def _open_sftp(client, timeout):
     # До возврата open_sftp() канал ещё недоступен для settimeout().
     expired = Event()
 
+    # Прерывает зависшее открытие SFTP, устанавливая признак таймаута и закрывая SSH.
     def interrupt():
         """Прерывает ожидание ответа от подсистемы SFTP."""
         expired.set()
@@ -171,6 +177,7 @@ def _open_sftp(client, timeout):
     return sftp
 
 
+# Проверяет существование удалённого пути через SFTP stat.
 def remote_exists(sftp: paramiko.SFTPClient, path: PurePosixPath) -> bool:
     """Проверяет, существует ли путь на сервере.
 
@@ -188,6 +195,7 @@ def remote_exists(sftp: paramiko.SFTPClient, path: PurePosixPath) -> bool:
     return True
 
 
+# Передаёт архив во временный .part-файл, проверяет загрузку и публикует его переименованием.
 def upload(sftp: paramiko.SFTPClient, archive_path: Path,
            remote_dir: PurePosixPath) -> PurePosixPath:
     """Загружает архив под временным именем и переименовывает его.
@@ -224,6 +232,7 @@ def upload(sftp: paramiko.SFTPClient, archive_path: Path,
     return target
 
 
+# Выполняет полный цикл отправки: проверки, SSH, SFTP, загрузка и закрытие ресурсов.
 def send_archive(archive_path: Path, *, host: str, user: str,
                  remote_dir: PurePosixPath, key_path: Path,
                  known_hosts: Path, port: int = 22,

@@ -18,6 +18,7 @@ class DockerError(ProjectToolError):
     """Ошибка Docker CLI, сборки или запуска контейнера."""
 
 
+# Запускает одну команду Docker, проверяет результат и переводит ошибки CLI в DockerError.
 def run_docker(args: list[str], timeout: float,
                cwd: Path | None = None) -> str:
     """Выполняет команду docker и возвращает её вывод.
@@ -54,6 +55,7 @@ def run_docker(args: list[str], timeout: float,
     return result.stdout.strip()
 
 
+# Проверяет пути проекта/Dockerfile и допустимость таймаутов до запуска Docker.
 def check_arguments(project: Path, dockerfile: Path,
                     build_timeout: int, startup_timeout: int) -> None:
     """Проверяет пути и таймауты перед вызовом Docker.
@@ -91,6 +93,7 @@ def check_arguments(project: Path, dockerfile: Path,
             f"Таймаут запуска должен быть не меньше {STABLE_SECONDS} с")
 
 
+# Ждёт завершения контейнера без HEALTHCHECK; таймаут wait означает, что контейнер прожил нужное время.
 def _wait_for_exit(name: str, remaining: float) -> None:
     """Следит за уже запущенным контейнером без HEALTHCHECK.
 
@@ -114,6 +117,7 @@ def _wait_for_exit(name: str, remaining: float) -> None:
     raise DockerError(f"Контейнер остановился с кодом {code}")
 
 
+# Ожидает healthy либо стабильной работы контейнера и контролирует общий дедлайн.
 def wait_container(name: str, startup_timeout: int) -> None:
     """Ждёт, пока контейнер станет healthy или проработает 10 секунд.
 
@@ -171,6 +175,7 @@ def wait_container(name: str, startup_timeout: int) -> None:
     raise DockerError(f"Контейнер не запустился за {startup_timeout} с")
 
 
+# Удаляет тестовый контейнер и образ, собирая ошибки очистки вместо немедленного исключения.
 def remove_resources(name: str, tag: str) -> list[str]:
     """Удаляет проверочный контейнер и образ.
 
@@ -190,6 +195,7 @@ def remove_resources(name: str, tag: str) -> list[str]:
     return errors
 
 
+# Выполняет полный локальный сценарий: проверка, сборка, запуск, ожидание готовности и очистка.
 def check_docker(project: Path, dockerfile: Path, *,
                  build_timeout: int = 600, startup_timeout: int = 60) -> None:
     """Собирает образ, проверяет запуск контейнера и удаляет их.
