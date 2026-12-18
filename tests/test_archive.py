@@ -22,7 +22,7 @@ def project(tmp_path):
     (folder / "main.py").write_text("print('привет')", encoding="utf-8")
     return folder
 
-
+# Put files and make sure they come out as needed
 def test_release_content(project, tmp_path):
     static = project / "static"
     static.mkdir()
@@ -44,7 +44,7 @@ def test_release_content(project, tmp_path):
             assert not Path(name).is_absolute()
             assert ".." not in Path(name).parts
 
-
+# Default bad file drop test
 def test_default_exclusions_inside_project(project):
     for directory in (".git", ".venv", "venv", "__pycache__", ".pytest_cache",
                       "node_modules", "logs", "artifacts"):
@@ -66,7 +66,7 @@ def test_default_exclusions_inside_project(project):
     assert set(project.iterdir()) == {project / "main.py",
                                       project / "nested", output}
 
-
+# Create a symlink+hardlink and ensure that there are no duplicates as-such
 def test_paths_aliases_and_custom_env(project, tmp_path):
     folder = project / "keys"
     folder.mkdir()
@@ -87,7 +87,7 @@ def test_paths_aliases_and_custom_env(project, tmp_path):
     with tarfile.open(output) as archive:
         assert set(archive.getnames()) == {"main.py", "keys"}
 
-
+# Folder drop test
 def test_patterns_and_exact_directories(project, tmp_path):
     for name in ("data", "data/images", "nested", "nested/cache", "backup"):
         (project / name).mkdir()
@@ -106,7 +106,7 @@ def test_patterns_and_exact_directories(project, tmp_path):
             "main.py", "data", "nested", "nested/UP.SQLITE3"
         }
 
-
+# "idiot test" (as I call it)
 def test_links_and_special_files_are_skipped(project, tmp_path, caplog):
     (project / "loop").symlink_to(project)
     (project / "redirect").symlink_to(project / "main.py")
@@ -120,14 +120,14 @@ def test_links_and_special_files_are_skipped(project, tmp_path, caplog):
         assert archive.getnames() == ["main.py"]
     assert "Пропуск ссылки" in caplog.text
 
-
+# Empty input = empty output
 def test_empty_project(tmp_path):
     output = tmp_path / "empty.tar.gz"
     create_archive(tmp_path, output)
     with tarfile.open(output) as archive:
         assert not archive.getnames()
 
-
+# Give the functions an already existing output to cause error
 def test_refuse_existing_file_and_dangling_link(project, tmp_path):
     output = tmp_path / "existing.tar.gz"
     output.write_bytes(b"original")
@@ -142,7 +142,7 @@ def test_refuse_existing_file_and_dangling_link(project, tmp_path):
         create_archive(project, link)
     assert link.is_symlink()
 
-
+# Give the functions relative paths to cause errors
 def test_invalid_arguments(project, tmp_path):
     output = tmp_path / "out.tar.gz"
     with pytest.raises(ArchiveError, match="каталогу"):
@@ -157,7 +157,7 @@ def test_invalid_arguments(project, tmp_path):
         create_archive(project, output, exclude_paths=(Path("skip"),))
     assert not output.exists()
 
-
+# Pretend that tar failed for whatever reason and cause error
 def test_write_failure_removes_partial_output(project, tmp_path):
     output = tmp_path / "out.tar.gz"
     failure = OSError("disk full")
@@ -167,7 +167,7 @@ def test_write_failure_removes_partial_output(project, tmp_path):
     assert isinstance(error.value.__cause__, OSError)
     assert list(tmp_path.iterdir()) == [project]
 
-
+# Race condition
 def test_another_process_published_first(project, tmp_path):
     output = tmp_path / "out.tar.gz"
     link = os.link
@@ -182,7 +182,7 @@ def test_another_process_published_first(project, tmp_path):
     assert output.read_bytes() == b"first"
     assert set(tmp_path.iterdir()) == {project, output}
 
-
+# Test every archive type
 @pytest.mark.parametrize("kind", ["gz", "xz", "bz2", "zip", "lz4", "zst"])
 def test_original_formats_and_parameters(project, tmp_path, kind):
     (project / "a.txt").touch()
@@ -207,7 +207,7 @@ def test_original_formats_and_parameters(project, tmp_path, kind):
             data = archive.extractfile("main.py").read()
     assert data == (project / "main.py").read_bytes()
 
-
+# Pointless test
 def test_unknown_format_falls_back_to_gzip(project, tmp_path, caplog):
     output = tmp_path / "demo"
     assert pack(project, output, "other") == output
@@ -215,7 +215,7 @@ def test_unknown_format_falls_back_to_gzip(project, tmp_path, caplog):
     with tarfile.open(output, "r:gz") as archive:
         assert archive.getnames() == ["main.py"]
 
-
+# Create bad file (real-ish way) and make sure it's not in the artifact
 def test_private_env_directory(project, tmp_path):
     folder = project / ".env.production"
     folder.mkdir()
@@ -225,7 +225,7 @@ def test_private_env_directory(project, tmp_path):
     with tarfile.open(output) as archive:
         assert archive.getnames() == ["main.py"]
 
-
+# Single file test, also seemingly pointless
 def test_parent_is_file(project, tmp_path):
     parent = tmp_path / "file"
     parent.write_bytes(b"existing data")
@@ -233,7 +233,7 @@ def test_parent_is_file(project, tmp_path):
         create_archive(project, parent / "release.tar.gz")
     assert parent.read_bytes() == b"existing data"
 
-
+# Pretend the directory is read-only (controlled folder access/HMDFS/...) and cause error
 def test_publication_failure_leaves_no_temporary_file(project, tmp_path):
     output = tmp_path / "demo.tar.gz"
     with patch("create_archive.os.link", side_effect=PermissionError()):
